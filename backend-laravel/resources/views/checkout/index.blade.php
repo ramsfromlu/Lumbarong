@@ -1,0 +1,2402 @@
+@extends('layouts.app')
+
+@section('content')
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin=""/>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<div class="py-6 px-3 sm:py-8 sm:px-4"
+     style="min-height:calc(100vh - 80px);background-color:#FAF8F5;"
+     x-data="checkoutApp(
+    @js($addresses->first() ?? [
+        'recipientName' => '',
+        'phone' => '',
+        'houseNo' => '',
+        'street' => '',
+        'barangay' => '',
+        'city' => '',
+        'province' => '',
+        'postalCode' => ''
+    ]),
+    @js($addresses),
+    '{{ ($paymentSource && !($paymentSource->isGcashAvailable ?? true) && ($paymentSource->isMayaAvailable ?? false)) ? 'Maya' : 'GCash' }}'
+)">
+    <div class="w-full max-w-6xl mx-auto transition-all duration-300 p-4 sm:p-6"
+         style="background-color:#FDFBF7;border:1px solid #EAE2D2;border-radius:28px;box-shadow:0 20px 50px rgba(0,0,0,0.06);color:#1E1915;">
+
+        {{-- Top Header with Heraldic Laurel Wreath and Back Button on Right --}}
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:14px;">
+                <div style="width:48px;height:48px;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+                    <svg width="46" height="46" viewBox="0 0 48 48" fill="none">
+                        <!-- Central Medallion -->
+                        <circle cx="24" cy="23" r="10.5" stroke="#C49520" stroke-width="1" stroke-dasharray="2 1.5"/>
+                        <circle cx="24" cy="23" r="8.5" stroke="#C49520" stroke-width="0.8"/>
+                        <path d="M24 17.5l1.6 3.4 3.7.5-2.7 2.6.6 3.7-3.2-1.7-3.2 1.7.6-3.7-2.7-2.6 3.7-.5L24 17.5z" fill="#C49520"/>
+                        <!-- Laurel Wreath Left -->
+                        <path d="M15 32.5c-4-3.5-6-8.5-6-14 0-3.5 1-6.5 2.5-9" stroke="#C49520" stroke-width="1.3" stroke-linecap="round"/>
+                        <path d="M10 12c1.8 1.2 3.5 2.8 4 4.5M8 17.5c2 .6 3.8 1.8 4.8 3.5M8 23.5c2 0 3.8.6 5 2M9.5 29.5c2-.8 3.8-.8 5.2 0M12.5 34c1.8-1.2 3.6-1.5 5-.8" stroke="#C49520" stroke-width="1.2" stroke-linecap="round"/>
+                        <!-- Laurel Wreath Right -->
+                        <path d="M33 32.5c4-3.5 6-8.5 6-14 0-3.5-1-6.5-2.5-9" stroke="#C49520" stroke-width="1.3" stroke-linecap="round"/>
+                        <path d="M38 12c-1.8 1.2-3.5 2.8-4 4.5M40 17.5c-2 .6-3.8 1.8-4.8 3.5M40 23.5c-2 0-3.8.6-5 2M38.5 29.5c-2-.8-3.8-.8-5.2 0M35.5 34c-1.8-1.2-3.6-1.5-5-.8" stroke="#C49520" stroke-width="1.2" stroke-linecap="round"/>
+                        <!-- Base Ribbon -->
+                        <path d="M19 36c3 1.2 7 1.2 10 0" stroke="#C49520" stroke-width="1.3" stroke-linecap="round"/>
+                    </svg>
+                </div>
+                <div>
+                    <h1 style="font-family:ui-serif,Georgia,Cambria,serif;font-size:22px;font-weight:700;color:#1E1915;letter-spacing:-0.01em;line-height:1.2;margin:0;">
+                        Order Checkout
+                    </h1>
+                    <p style="font-size:12.5px;color:#78716C;margin-top:3px;margin-bottom:0;">
+                        Review delivery details, shipping logistics &amp; payment
+                    </p>
+                </div>
+            </div>
+
+            {{-- Back Button --}}
+            <button type="button"
+                    @click="if (step === 2) { step = 1; window.scrollTo({ top: 0, behavior: 'smooth' }); } else if (window.history.length > 1) { window.history.back(); } else { window.location.href='/cart'; }"
+                    class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#FAF6EE] border border-[#E2D9C8] text-[#78716C] hover:bg-[#1E1915] hover:text-[#DFC97A] hover:border-[#1E1915] font-bold text-[11px] uppercase tracking-wider transition-all shadow-2xs no-underline shrink-0 cursor-pointer">
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M10 19l-7-7m0 0l7-7m-7 7h18"/>
+                </svg>
+                <span>Back</span>
+            </button>
+        </div>
+
+        {{-- Star Divider --}}
+        <div style="position:relative;margin:18px 0 22px 0;display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+            <div style="width:100%;border-top:1px solid #EAE1D0;"></div>
+            <span style="position:absolute;background-color:#FDFBF7;padding:0 12px;color:#C49520;font-size:12px;">✦</span>
+        </div>
+
+    <form id="checkout-form" action="{{ route('checkout.store') }}" method="POST" enctype="multipart/form-data" novalidate @submit="isSubmitting = true">
+        @csrf
+        <input type="hidden" name="mode" value="{{ $mode }}">
+        <input type="hidden" name="address_id" :value="address?.id || ''">
+        <input type="hidden" name="shipping_quote_token" :value="shippingQuoteToken">
+        <input type="hidden" name="shipping_provider_id" :value="selectedProviderId">
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start pb-24 lg:pb-10">
+            <!-- Left Column: Checkout Steps & Forms -->
+            <div class="lg:col-span-7 xl:col-span-8 space-y-4">
+                
+                <!-- STEP 1: SHIPPING INFORMATION -->
+                <div x-show="step === 1" x-transition class="space-y-4">
+                    
+                    {{-- Delivery Address Card --}}
+                    <div class="bg-white rounded-2xl border border-[#ECE3D2] p-4 sm:p-5 shadow-xs mb-4 relative overflow-hidden">
+                        <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3.5">
+                            <div class="flex items-start gap-3 sm:gap-4 flex-1 min-w-0">
+                                <div class="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-[#FAF5E6] border border-[#D4AF37]/30 text-[#8C6D1F] flex items-center justify-center shrink-0 mt-0.5">
+                                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/>
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/>
+                                    </svg>
+                                </div>
+                                <div class="space-y-1.5 min-w-0 flex-1">
+                                    <div class="flex items-center gap-2 flex-wrap">
+                                        <span class="font-bold text-gray-900 text-sm lg:text-base" x-text="address.recipientName || 'Add Recipient Name'"></span>
+                                        <span class="text-xs lg:text-sm text-gray-500 font-medium" x-text="address.phone"></span>
+                                    </div>
+                                    <div class="flex items-start gap-2 flex-wrap">
+                                        <span class="bg-[#FAF5E6] text-[#8C6D1F] text-[9px] font-black uppercase px-2 py-0.5 rounded-md tracking-wider border border-[#D4AF37]/30 shrink-0 mt-0.5">HOME</span>
+                                        <p class="text-xs lg:text-sm text-gray-700 font-medium leading-relaxed flex-1 min-w-0 wrap-break-word" x-text="address.houseNo ? address.houseNo + ' ' + (address.street ? address.street + ', ' : '') + (address.barangay ? address.barangay + ', ' : '') + address.city : 'Please select your delivery address'"></p>
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="flex items-center gap-2 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-[#ECE3D2] justify-end">
+                                <button type="button" @click="openEditAddress()" class="inline-flex items-center gap-1 text-[11px] font-bold text-[#78716C] hover:text-[#1E1915] px-3 py-1.5 bg-[#FAF6EE] hover:bg-[#FAF6EE]/80 rounded-xl border border-[#E2D9C8] transition-colors shadow-2xs">
+                                    <svg class="w-3.5 h-3.5 text-[#78716C]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/></svg>
+                                    Edit
+                                </button>
+                                <button type="button" @click="showAddressModal = true" class="inline-flex items-center text-[11px] font-bold text-[#996515] hover:text-[#1E1915] px-3 py-1.5 bg-[#FAF5EA] hover:bg-[#FAF5EA]/80 rounded-xl border border-[#E6D8BA] transition-colors whitespace-nowrap shadow-2xs">
+                                    Change Address
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+
+@php
+    $resolveQrUrl = function ($qrPath) {
+        if (empty($qrPath)) return null;
+        if (str_starts_with($qrPath, 'http://') || str_starts_with($qrPath, 'https://')) return $qrPath;
+        $clean = ltrim($qrPath, '/');
+        while (str_starts_with($clean, 'storage/')) {
+            $clean = ltrim(substr($clean, 8), '/');
+        }
+        if (str_starts_with($clean, 'uploads/')) return asset($clean);
+        if (file_exists(public_path($clean))) return asset($clean);
+        return asset('storage/' . $clean);
+    };
+    $gcashQrUrl = $paymentSource && !empty($paymentSource->gcashQrCode) ? $resolveQrUrl($paymentSource->gcashQrCode) : null;
+    $mayaQrUrl  = $paymentSource && !empty($paymentSource->mayaQrCode) ? $resolveQrUrl($paymentSource->mayaQrCode) : null;
+@endphp
+                    {{-- Store Items Preview Card --}}
+                    <div class="bg-white rounded-2xl border border-[#ECE3D2] p-4 sm:p-5 shadow-xs mb-4 space-y-3">
+                        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#ECE3D2]">
+                            <div class="flex items-center gap-2 flex-wrap">
+                                <span class="bg-[#1E1915] text-[#DFC97A] text-[9px] lg:text-[10px] font-black uppercase px-2.5 py-0.5 rounded-md tracking-wider whitespace-nowrap border border-[#D4AF37]/30">{{ $seller->shopName ?? ($seller->name ?? 'LumBarong Store') }}</span>
+                                <span class="text-xs sm:text-sm font-bold text-gray-900">{{ $seller ? ($seller->shopDescription ?? 'Official Heritage Artisan') : 'Official Heritage Store' }}</span>
+                            </div>
+                            <span class="text-[10px] lg:text-xs font-extrabold text-[#996515] uppercase tracking-wider flex items-center gap-1 bg-[#FAF5EA] px-2.5 py-1 rounded-full border border-[#E6D8BA] w-fit">
+                                <svg class="w-3.5 h-3.5 text-[#C49520] shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>
+                                100% Authentic Handcrafted
+                            </span>
+                        </div>
+
+                        <div class="divide-y divide-[#ECE3D2]">
+                            @foreach($cart as $item)
+                                @php
+                                    $itemProduct = !empty($item['id']) ? \App\Models\Product::find($item['id']) : null;
+                                    $variationLabel = !empty($item['variation']) 
+                                        ? (\App\Support\VariationFormatter::label($item['variation'], $itemProduct?->image) ?? $item['variation'])
+                                        : null;
+                                    $imgSrc = \App\Support\VariationFormatter::getImageForVariation($item['variation'] ?? null, $itemProduct)
+                                        ?: (!empty($item['image']) ? $item['image'] : ($itemProduct ? $itemProduct->getImageUrl() : asset('uploads/products/default.jpg')));
+                                @endphp
+                                <div class="flex gap-3.5 sm:gap-4 py-3 first:pt-0 last:pb-0 items-start">
+                                    <img src="{{ $imgSrc }}" onerror="this.src='/uploads/products/default.jpg'" class="w-16 h-16 sm:w-20 sm:h-20 lg:w-22 lg:h-22 object-cover rounded-xl bg-gray-50 border border-gray-100 shrink-0">
+                                    @php
+                                        $displayTitle = (!empty($variationLabel) && strcasecmp($variationLabel, 'Original') !== 0) ? $variationLabel : $item['name'];
+                                    @endphp
+                                    <div class="flex-1 min-w-0">
+                                        <h4 class="text-xs sm:text-sm lg:text-base font-bold text-gray-900 line-clamp-2 leading-snug">{{ $displayTitle }}</h4>
+                                        <div class="text-[10px] sm:text-xs text-gray-500 font-medium mt-1 flex items-center gap-2 flex-wrap">
+                                            @if(!empty($item['size'])) 
+                                                 <span class="inline-flex items-center px-2 py-0.5 rounded bg-stone-100 text-gray-800 text-[10px] font-bold">
+                                                     Size: <strong class="ml-1 text-black">{{ $item['size'] }}</strong>
+                                                 </span> 
+                                             @endif
+                                        </div>
+                                        <div class="inline-flex items-center gap-1 mt-1.5 bg-[#FAF5E6] text-[#8C6D1F] text-[9px] lg:text-[10px] font-bold px-2 py-0.5 rounded border border-[#D4AF37]/30 max-w-full">
+                                            <span class="shrink-0">🛡️</span> <span class="truncate">30 Days Heritage Return Guarantee</span>
+                                        </div>
+                                        <div class="flex items-center justify-between mt-2 flex-wrap gap-1">
+                                            <div class="flex items-center gap-2">
+                                                <span class="text-sm lg:text-base font-black text-[#1E1915]">₱{{ number_format($item['price'], 2) }}</span>
+                                                @if(!empty($item['is_on_sale']) && ($item['discount_percentage'] ?? 0) > 0)
+                                                    <span class="text-[10px] lg:text-xs text-gray-400 line-through">₱{{ number_format($item['original_price'] ?? $item['price'], 2) }}</span>
+                                                @endif
+                                            </div>
+                                            <span class="text-xs lg:text-sm font-bold text-gray-600 bg-gray-100 px-2.5 py-0.5 rounded-md">Qty: {{ $item['quantity'] }}</span>
+                                        </div>
+                                    </div>
+                                </div>
+                            @endforeach
+                        </div>
+                    </div>
+
+                    {{-- Calculated Shipping Result --}}
+                    <div class="bg-white rounded-2xl border border-[#ECE3D2] p-3.5 sm:p-4 shadow-xs mb-4 space-y-2.5">
+                        <div class="flex items-center justify-between pb-2 border-b border-[#ECE3D2]">
+                            <div class="flex items-center gap-2">
+                                <div class="w-7 h-7 rounded-lg bg-[#FAF6EE] border border-[#E2D9C8] text-[#996515] flex items-center justify-center shrink-0">
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 4H6a2 2 0 00-2 2v12a2 2 0 002 2h12a2 2 0 002-2V6a2 2 0 00-2-2h-2m-4-1v8m0 0l3-3m-3 3L9 8m-5 5h2.586a1 1 0 01.707.293l2.414 2.414a1 1 0 00.707.293h3.172a1 1 0 00.707-.293l2.414-2.414a1 1 0 01.707-.293H20" />
+                                    </svg>
+                                </div>
+                                <div>
+                                    <h3 class="text-xs sm:text-sm font-bold text-[#1E1915]">Shipping</h3>
+                                    <p class="text-[10px] sm:text-xs text-[#78716C] font-medium">Standard verified parcel logistics for your order destination.</p>
+                                </div>
+                            </div>
+                            <template x-if="loadingQuotes">
+                                <span class="inline-flex items-center gap-1.5 text-[10px] font-bold text-[#996515] bg-[#FAF5EA] px-2 py-0.5 rounded-full border border-[#E6D8BA]">
+                                    <svg class="w-3 h-3 animate-spin text-[#996515]" fill="none" viewBox="0 0 24 24">
+                                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                                    </svg>
+                                    Calculating rates...
+                                </span>
+                            </template>
+                        </div>
+
+                        {{-- Service Unserviceable / Error Alert --}}
+                        <div x-show="quotesError" x-cloak class="p-2.5 bg-red-50 border border-red-200 rounded-xl text-xs text-red-700 font-medium flex items-start gap-2">
+                            <svg class="w-4 h-4 text-red-500 shrink-0 mt-0.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"/>
+                            </svg>
+                            <span x-text="quotesError"></span>
+                        </div>
+
+                        {{-- Calculated Shipping Display --}}
+                        <div class="space-y-2" x-show="shippingQuote && !quotesError">
+                            {{-- Multiple Local Options (Store Pickup vs Local Direct Delivery) --}}
+                            <template x-if="isLocalCluster && shippingQuotesList && shippingQuotesList.length > 1">
+                                <div class="space-y-1.5">
+                                    <template x-for="q in shippingQuotesList" :key="q.provider_id">
+                                        <div @click="selectQuote(q)"
+                                             class="flex items-center justify-between py-2.5 px-3 sm:py-3 sm:px-3.5 rounded-xl border cursor-pointer transition-all duration-150"
+                                             :class="shippingQuote?.provider_id === q.provider_id ? 'border-2 border-[#1E1915] bg-[#FAF6EE] shadow-2xs' : 'border-[#ECE3D2] bg-white hover:border-[#D4AF37]/50'">
+                                            <div class="flex items-center gap-2.5">
+                                                <input type="radio" :name="'local_shipping_option'" :value="q.provider_id" :checked="shippingQuote?.provider_id === q.provider_id" class="w-4 h-4 accent-[#1E1915]">
+                                                <div>
+                                                    <div class="flex items-center gap-2">
+                                                        <span class="text-xs sm:text-sm font-bold text-gray-900" x-text="q.provider_name"></span>
+                                                        <template x-if="q.provider_code === 'store_pickup'">
+                                                            <span class="text-[9px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">FREE</span>
+                                                        </template>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                            <div class="text-right">
+                                                <div class="text-xs sm:text-sm font-black text-[#1E1915]" 
+                                                     x-text="Number(q.shipping_fee) === 0 ? 'FREE' : ('₱' + Number(q.shipping_fee || 0).toFixed(2))"></div>
+                                            </div>
+                                        </div>
+                                    </template>
+                                </div>
+                            </template>
+
+                            {{-- Single Standard Delivery Option (Far away / NCR) --}}
+                            <template x-if="!isLocalCluster || !shippingQuotesList || shippingQuotesList.length <= 1">
+                                <div class="flex items-center justify-between py-2.5 px-3 sm:py-3 sm:px-3.5 rounded-xl border border-[#ECE3D2] bg-[#FAF6EE]/50">
+                                    <div class="flex items-center gap-3">
+                                        <div class="w-8 h-8 rounded-xl bg-[#FAF6EE] border border-[#E2D9C8] text-[#996515] flex items-center justify-center shrink-0">
+                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16V6a1 1 0 00-1-1H4a1 1 0 00-1 1v10a1 1 0 001 1h1m8-1a1 1 0 01-1 1H9m4-1V8a1 1 0 011-1h2.586a1 1 0 01.707.293l3.414 3.414a1 1 0 01.293.707V16a1 1 0 01-1 1h-1m-6-1a1 1 0 001 1h1M5 17a2 2 0 104 0m-4 0a2 2 0 114 0m6 0a2 2 0 104 0m-4 0a2 2 0 114 0" />
+                                            </svg>
+                                        </div>
+                                        <div>
+                                            <div class="flex items-center gap-2">
+                                                <span class="text-xs sm:text-sm font-bold text-gray-900" x-text="shippingQuote?.provider_name || 'Standard Delivery'"></span>
+                                                <span class="text-[9px] font-semibold text-gray-500 bg-gray-100 px-2 py-0.5 rounded" 
+                                                      x-show="shippingQuote?.chargeable_weight"
+                                                      x-text="'Weight: ' + (Number(shippingQuote?.chargeable_weight) || 0).toFixed(2) + ' kg'"></span>
+                                            </div>
+                                            <div class="text-[10px] sm:text-xs text-gray-500 font-medium mt-0.5" 
+                                                 x-text="'Estimated Delivery: ' + (shippingQuote?.delivery_estimate_display || ((shippingQuote?.estimated_days_min || 2) + '–' + (shippingQuote?.estimated_days_max || 4) + ' business days'))"></div>
+                                        </div>
+                                    </div>
+                                    <div class="text-right">
+                                        <div class="text-xs sm:text-sm font-black text-[#1E1915]" 
+                                             x-text="'₱' + Number(shippingQuote?.shipping_fee || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })"></div>
+                                    </div>
+                                </div>
+                            </template>
+                        </div>
+
+                        {{-- Empty State (No address provided yet) --}}
+                        <div x-show="!loadingQuotes && !shippingQuote && !quotesError" x-cloak class="p-3 bg-[#FAF8F5] rounded-xl border border-[#ECE3D2] text-center text-xs text-[#78716C]">
+                            Please provide a valid delivery address above to calculate shipping.
+                        </div>
+                    </div>
+
+                </div>
+
+                <!-- STEP 2: PAYMENT METHOD & PROOF UPLOAD -->
+                <div x-show="step === 2" x-transition class="space-y-4">
+                    <div class="mb-4">
+                        <h2 class="font-serif text-xl lg:text-2xl font-bold text-[#1E1915] mb-1">Select Payment Channel</h2>
+                        <p class="text-xs lg:text-sm text-[#78716C] font-medium">Choose your e-wallet payment option below and submit your reference receipt.</p>
+                    </div>
+                    @php
+                        $resolveQrUrl = function ($qrPath) {
+                            if (empty($qrPath)) return null;
+                            if (str_starts_with($qrPath, 'http://') || str_starts_with($qrPath, 'https://')) return $qrPath;
+                            $clean = ltrim($qrPath, '/');
+                            while (str_starts_with($clean, 'storage/')) {
+                                $clean = ltrim(substr($clean, 8), '/');
+                            }
+                            if (str_starts_with($clean, 'uploads/')) return asset($clean);
+                            if (file_exists(public_path($clean))) return asset($clean);
+                            return asset('storage/' . $clean);
+                        };
+
+                        $rawGcashQr = $paymentSource->gcashQrCode ?? ($seller->gcashQrCode ?? null);
+                        $gcashQrUrl = $rawGcashQr ? $resolveQrUrl($rawGcashQr) : null;
+
+                        $rawMayaQr  = $paymentSource->mayaQrCode ?? ($seller->mayaQrCode ?? null);
+                        $mayaQrUrl  = $rawMayaQr ? $resolveQrUrl($rawMayaQr) : null;
+                    @endphp
+
+                    <div class="space-y-3">
+                        {{-- Cash on Delivery / Pay on Claim Option (Only visible for nearby local cluster) --}}
+                        <div x-show="isLocalCluster || (availablePaymentMethods && availablePaymentMethods.includes('COD'))" x-cloak
+                             class="rounded-2xl border p-4 sm:p-5 transition-all duration-200"
+                             :class="paymentMethod === 'COD' ? 'border-2 border-[#1E1915] bg-[#FAF6EE] shadow-2xs' : 'border-[#ECE3D2] bg-white hover:border-[#D4AF37]/50'">
+                            <label class="flex items-center justify-between cursor-pointer">
+                                <div class="flex items-center gap-3.5">
+                                    <div class="w-10 h-10 rounded-xl bg-[#1E1915] text-[#DFC97A] border border-[#D4AF37]/30 flex items-center justify-center text-xs font-black shadow-xs shrink-0">💵</div>
+                                    <div>
+                                        <div class="font-bold text-gray-900 text-sm lg:text-base">Cash on Delivery / Pay on Claim</div>
+                                        <div class="text-[10px] lg:text-xs text-gray-500">Pay in cash upon in-store pickup or local delivery arrival</div>
+                                    </div>
+                                </div>
+                                <input type="radio" name="paymentMethod" value="COD" x-model="paymentMethod" class="w-5 h-5 accent-[#1E1915] cursor-pointer">
+                            </label>
+                            
+                            <div x-show="paymentMethod === 'COD'" class="mt-3 pt-3 border-t border-[#ECE3D2]" x-transition>
+                                <div class="bg-[#FAF5EA] p-3 rounded-xl border border-[#E6D8BA] text-xs text-[#996515] font-medium flex items-start gap-2">
+                                    <span class="text-base shrink-0">ℹ️</span>
+                                    <span>You can pay with exact cash directly to the artisan upon claiming at the store or upon doorstep delivery. No online receipt screenshot required.</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        @if(!$paymentSource || ($paymentSource->isGcashAvailable ?? true))
+                        <!-- GCash Option -->
+                        <div class="rounded-2xl border p-4 sm:p-5 transition-all duration-200" :class="paymentMethod === 'GCash' ? 'border-2 border-[#1E1915] bg-[#FAF6EE] shadow-2xs' : 'border-[#ECE3D2] bg-white hover:border-[#D4AF37]/50'">
+                            <label class="flex items-center justify-between cursor-pointer">
+                                <div class="flex items-center gap-3.5">
+                                    <div class="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center text-xs font-black shadow-xs shrink-0">GC</div>
+                                    <div>
+                                        <div class="font-bold text-gray-900 text-sm lg:text-base">GCash e-Wallet</div>
+                                        <div class="text-[10px] lg:text-xs text-gray-500">Scan QR or Transfer to Mobile Number</div>
+                                    </div>
+                                </div>
+                                <input type="radio" name="paymentMethod" value="GCash" x-model="paymentMethod" class="w-5 h-5 accent-[#1E1915] cursor-pointer">
+                            </label>
+                            
+                            <div x-show="paymentMethod === 'GCash'" class="mt-3 pt-3 border-t border-[#ECE3D2] flex flex-col sm:flex-row gap-3 sm:gap-4 items-center" x-transition>
+                                <div class="w-full sm:w-1/3 bg-white border border-[#ECE3D2] rounded-2xl p-3 flex flex-col items-center justify-center shadow-xs @if($gcashQrUrl) cursor-zoom-in hover:border-[#D4AF37]/40 transition-all group/qr @endif"
+                                     @if($gcashQrUrl) @click="zoomImage = '{{ $gcashQrUrl }}'; showZoomModal = true" @endif>
+                                    @if($gcashQrUrl)
+                                        <img src="{{ $gcashQrUrl }}" class="w-24 h-24 sm:w-20 sm:h-20 lg:w-24 lg:h-24 object-contain rounded-xl bg-white border border-gray-100 shadow-xs" alt="GCash QR">
+                                    @else
+                                        <div class="w-20 h-20 lg:w-24 lg:h-24 bg-gray-50 rounded-xl mb-1 flex items-center justify-center text-gray-300 border border-dashed border-gray-200">
+                                            <svg class="w-8 h-8 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v1m6 11h2m-6 0h-2v4m0-11v3m0 0h.01M12 12h4.01M16 20h4M4 12h4m12 0h.01M5 8h2a1 1 0 001-1V5a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1zm12 0h2a1 1 0 001-1V5a1 1 0 00-1-1h-2a1 1 0 00-1 1v2a1 1 0 001 1zM5 20h2a1 1 0 001-1v-2a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1z"></path></svg>
+                                        </div>
+                                    @endif
+                                    <span class="text-[8px] lg:text-[9px] font-extrabold uppercase text-[#996515] tracking-wider mt-1">Tap to Zoom QR</span>
+                                </div>
+                                <div class="w-full sm:flex-1">
+                                    <div class="bg-[#FAF6EE] p-3.5 sm:p-4 rounded-xl border border-[#E2D9C8]">
+                                        <div class="text-[9px] lg:text-[10px] font-extrabold text-[#996515] uppercase tracking-widest mb-0.5">Send GCash Payment To</div>
+                                        <div class="text-base sm:text-lg lg:text-xl font-black text-black tracking-wide">{{ $paymentSource->gcashNumber ?? '0912 345 6789' }}</div>
+                                        <div class="text-[10px] lg:text-xs font-bold text-gray-600 mt-1">Account: <span class="text-gray-900">{{ $paymentSource->shopName ?? ($seller->name ?? 'LumBarong Official') }}</span></div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        @endif
+
+                        @if(!$paymentSource || ($paymentSource->isMayaAvailable ?? false))
+                        <!-- Maya Option -->
+                        <div class="rounded-2xl border p-4 sm:p-5 transition-all duration-200" :class="paymentMethod === 'Maya' ? 'border-2 border-[#1E1915] bg-[#FAF6EE] shadow-2xs' : 'border-[#ECE3D2] bg-white hover:border-[#D4AF37]/50'">
+                            <label class="flex items-center justify-between cursor-pointer">
+                                <div class="flex items-center gap-3.5">
+                                    <div class="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center text-xs font-black shadow-xs shrink-0">MY</div>
+                                    <div>
+                                        <div class="font-bold text-gray-900 text-sm lg:text-base">Maya e-Wallet</div>
+                                        <div class="text-[10px] lg:text-xs text-gray-500">Pay via Maya App or Scan QR</div>
+                                    </div>
+                                </div>
+                                <input type="radio" name="paymentMethod" value="Maya" x-model="paymentMethod" class="w-5 h-5 accent-[#1E1915] cursor-pointer">
+                            </label>
+
+                            <div x-show="paymentMethod === 'Maya'" class="mt-3 pt-3 border-t border-[#ECE3D2] flex flex-col sm:flex-row gap-3 sm:gap-4 items-center" x-transition>
+                                <div class="w-full sm:w-1/3 bg-white border border-[#ECE3D2] rounded-2xl p-3 flex flex-col items-center justify-center shadow-xs @if($mayaQrUrl) cursor-zoom-in hover:border-[#D4AF37]/40 transition-all group/qr @endif"
+                                     @if($mayaQrUrl) @click="zoomImage = '{{ $mayaQrUrl }}'; showZoomModal = true" @endif>
+                                    @if($mayaQrUrl)
+                                        <img src="{{ $mayaQrUrl }}" class="w-24 h-24 sm:w-20 sm:h-20 lg:w-24 lg:h-24 object-contain rounded-xl bg-white border border-gray-100 shadow-xs" alt="Maya QR">
+                                    @else
+                                        <div class="w-20 h-20 lg:w-24 lg:h-24 bg-gray-50 rounded-xl mb-1 flex items-center justify-center text-gray-300 border border-dashed border-gray-200">
+                                            <svg class="w-8 h-8 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v1m6 11h2m-6 0h-2v4m0-11v3m0 0h.01M12 12h4.01M16 20h4M4 12h4m12 0h.01M5 8h2a1 1 0 001-1V5a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1zm12 0h2a1 1 0 001-1V5a1 1 0 00-1-1h-2a1 1 0 00-1 1v2a1 1 0 001 1zM5 20h2a1 1 0 001-1v-2a1 1 0 00-1-1H5a1 1 0 00-1 1v2a1 1 0 001 1z"></path></svg>
+                                        </div>
+                                    @endif
+                                    <span class="text-[8px] lg:text-[9px] font-extrabold uppercase text-[#996515] tracking-wider mt-1">Tap to Zoom QR</span>
+                                </div>
+                                <div class="w-full sm:flex-1">
+                                    <div class="bg-[#FAF6EE] p-3.5 sm:p-4 rounded-xl border border-[#E2D9C8]">
+                                        <div class="text-[9px] lg:text-[10px] font-extrabold text-[#996515] uppercase tracking-widest mb-0.5">Send Maya Payment To</div>
+                                        <div class="text-base sm:text-lg lg:text-xl font-black text-black tracking-wide">{{ $paymentSource->mayaNumber ?? '0912 345 6789' }}</div>
+                                        <div class="text-[10px] lg:text-xs font-bold text-gray-600 mt-1">Account: <span class="text-gray-900">{{ $paymentSource->shopName ?? ($seller->name ?? 'LumBarong Official') }}</span></div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        @endif
+                    </div>
+
+                    <!-- Payment Proof Upload & Automated Extraction (Only for GCash / Maya) -->
+                    <div x-show="paymentMethod !== 'COD'" x-transition class="bg-white border border-[#ECE3D2] rounded-2xl p-4 sm:p-5 mt-4 shadow-xs space-y-3.5">
+                        <div class="flex items-center justify-between border-b border-[#ECE3D2] pb-2.5">
+                            <div class="flex items-center gap-2">
+                                <div class="w-2 h-2 rounded-full bg-[#C49520]"></div>
+                                <h3 class="text-xs font-extrabold text-[#1E1915] uppercase tracking-wider">Upload Proof of Payment</h3>
+                            </div>
+                            <span class="text-[9px] font-extrabold px-2 py-0.5 rounded-full bg-[#FAF6EE] text-[#996515] border border-[#E2D9C8] uppercase tracking-wider">
+                                Auto-Scanned Reference
+                            </span>
+                        </div>
+                        
+                        <!-- Hidden Reference Input for Form Submission -->
+                        <input type="hidden" name="paymentReference" :value="paymentRef">
+
+                        <div class="space-y-3.5">
+
+                            <div class="space-y-1.5">
+                                <label class="text-[9px] lg:text-[10px] font-extrabold text-[#78716C] uppercase tracking-widest block">Payment Receipt Screenshot <span class="text-[#996515]">*</span></label>
+                                
+                                <input type="file" 
+                                       id="paymentScreenshotInput" 
+                                       name="paymentScreenshot" 
+                                       accept="image/*" 
+                                       :disabled="paymentMethod === 'COD'"
+                                       @change="handleFileChange($event)" 
+                                       class="sr-only">
+
+                                <!-- Upload Card Dropzone -->
+                                <div x-show="!fileName" 
+                                     @click="document.getElementById('paymentScreenshotInput').click()" 
+                                     class="cursor-pointer py-6 px-4 bg-[#FAF8F5] border-2 border-dashed border-[#E2D9C8] rounded-2xl text-center hover:border-[#C49520] hover:bg-[#FAF6EE] transition-all flex flex-col items-center justify-center gap-2 group">
+                                    <div class="w-12 h-12 rounded-2xl bg-white border border-[#ECE3D2] text-[#78716C] group-hover:text-[#1E1915] group-hover:border-[#C49520]/40 flex items-center justify-center shadow-xs transition-all">
+                                        <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+                                    </div>
+                                    <div>
+                                        <div class="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-gray-800 group-hover:text-[#1E1915]">
+                                            <span class="px-3.5 py-1.5 bg-[#1E1915] text-[#DFC97A] border border-[#D4AF37]/30 rounded-xl text-[10px] font-black uppercase tracking-wider shadow-xs">Attach Screenshot</span>
+                                            <span class="hidden sm:inline text-gray-500">or tap to select</span>
+                                        </div>
+                                        <p class="text-[10px] text-gray-400 mt-2">PNG, JPG, or JPEG (Clear receipt showing ref # & amount)</p>
+                                    </div>
+                                </div>
+
+                                <!-- Active Attached File Display -->
+                                <div x-show="fileName" x-cloak class="space-y-2">
+                                    <div class="p-3.5 bg-[#FAF6EE] border border-[#E2D9C8] rounded-2xl flex items-center justify-between gap-3 shadow-xs">
+                                        <div class="flex items-center gap-3 min-w-0">
+                                            <template x-if="filePreview">
+                                                <img :src="filePreview" class="w-12 h-12 object-cover rounded-xl border border-gray-200 shrink-0 bg-white">
+                                            </template>
+                                            <template x-if="!filePreview">
+                                                <div class="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center shrink-0">
+                                                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7"/></svg>
+                                                </div>
+                                            </template>
+                                            <div class="min-w-0">
+                                                <div class="flex items-center gap-1.5">
+                                                    <span class="text-xs font-bold text-gray-900 truncate" x-text="fileName"></span>
+                                                    <span class="text-[9px] font-black uppercase text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 shrink-0">Attached</span>
+                                                </div>
+                                                <p class="text-[10px] text-gray-500 font-medium" x-text="aiChecking ? 'Verifying receipt...' : (aiVerificationResult ? 'Verification Complete' : 'Receipt image attached')"></p>
+                                            </div>
+                                        </div>
+                                        <button type="button" @click="removeFile()" class="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-xl transition-colors shrink-0 cursor-pointer" title="Remove photo">
+                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"/></svg>
+                                        </button>
+                                    </div>
+
+                                    <!-- Verification Status Card -->
+                                    <div x-show="aiChecking" x-cloak class="p-3 bg-amber-50/80 border border-amber-200 rounded-xl flex items-center gap-2.5 text-xs text-amber-900 font-bold animate-pulse">
+                                        <span class="inline-block w-2.5 h-2.5 rounded-full bg-[#1E1915] animate-ping"></span>
+                                        <span>Scanning receipt image & cross-referencing with payment details...</span>
+                                    </div>
+
+                                    <template x-if="!aiChecking && aiVerificationResult">
+                                        <div class="p-3.5 rounded-xl border flex items-start gap-2.5 text-xs font-bold transition-all"
+                                             :class="{
+                                                 'bg-emerald-50/80 border-emerald-200 text-emerald-800': aiVerificationResult.status === 'PASS',
+                                                 'bg-amber-50/80 border-amber-200 text-amber-900': aiVerificationResult.status === 'REVIEW',
+                                                 'bg-rose-50/80 border-rose-200 text-rose-800': aiVerificationResult.status === 'REJECT' || aiVerificationResult.is_receipt === false
+                                             }">
+                                            <span class="text-sm shrink-0" x-text="aiVerificationResult.status === 'PASS' ? '✓' : (aiVerificationResult.status === 'REVIEW' ? '⚠️' : '❌')"></span>
+                                            <div class="space-y-1">
+                                                <div class="font-extrabold uppercase text-[10px] tracking-wider"
+                                                     x-text="aiVerificationResult.status === 'PASS' 
+                                                         ? 'Receipt Verification Passed' 
+                                                         : (aiVerificationResult.status === 'REVIEW' ? 'Manual Verification Required' : 'Receipt Verification Rejected')"></div>
+                                                <p class="text-[11px] font-medium leading-relaxed" x-text="aiVerificationResult.message"></p>
+                                                <template x-if="aiVerificationResult.detected_ref || aiVerificationResult.detected_amount !== undefined">
+                                                    <div class="flex items-center gap-2 mt-1.5 flex-wrap">
+                                                        <template x-if="aiVerificationResult.detected_ref">
+                                                            <div class="text-[10px] font-mono bg-blue-50 text-blue-900 border border-blue-200 px-2 py-1 rounded-lg inline-flex items-center gap-1.5 shadow-2xs">
+                                                                <svg class="w-3 h-3 text-blue-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+                                                                <span>Ref:</span>
+                                                                <span class="font-bold" x-text="aiVerificationResult.detected_ref"></span>
+                                                            </div>
+                                                        </template>
+                                                        <template x-if="aiVerificationResult.detected_amount !== null && aiVerificationResult.detected_amount !== undefined">
+                                                            <div class="text-[10px] font-mono px-2 py-1 rounded-lg inline-flex items-center gap-1.5 shadow-2xs"
+                                                                 :class="Math.abs(Number(aiVerificationResult.detected_amount) - {{ (float)($grandTotal ?? 0) }}) < 0.01 
+                                                                     ? 'bg-emerald-100/70 text-emerald-900 border border-emerald-300' 
+                                                                     : 'bg-amber-100/70 text-amber-900 border border-amber-300'">
+                                                                <span>Receipt Amount:</span>
+                                                                <span class="font-bold" x-text="'₱' + Number(aiVerificationResult.detected_amount).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })"></span>
+                                                                <span x-show="Math.abs(Number(aiVerificationResult.detected_amount) - {{ (float)($grandTotal ?? 0) }}) < 0.01" class="text-emerald-700">✓ Match</span>
+                                                            </div>
+                                                        </template>
+                                                        <template x-if="aiVerificationResult.detected_ref">
+                                                            <button type="button" 
+                                                                    @click="paymentRef = aiVerificationResult.detected_ref.replace(/\D/g, ''); ocrExtracted = true; validateRef(); checkServerReference();"
+                                                                    x-show="paymentRef !== aiVerificationResult.detected_ref.replace(/\D/g, '')"
+                                                                    class="text-[10px] font-bold text-[#996515] hover:underline px-2.5 py-1 bg-[#FAF5EA] hover:bg-[#FAF5EA]/80 rounded-md transition-colors cursor-pointer inline-flex items-center gap-1 border border-[#E6D8BA]">
+                                                                <span>Use Detected Ref</span>
+                                                                <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+                                                            </button>
+                                                        </template>
+                                                    </div>
+                                                </template>
+                                            </div>
+                                        </div>
+                                    </template>
+                                </div>
+
+                                <div x-show="screenshotError && !aiVerificationResult" x-cloak x-text="screenshotError" class="text-xs font-bold text-red-500 px-1 mt-1"></div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Right Column: Order Summary (5 cols on lg, 4 cols on xl) - Sticky on Desktop! -->
+            <div class="lg:col-span-5 xl:col-span-4 lg:sticky lg:top-6 space-y-4 w-full">
+                <!-- Order Summary Card -->
+                <div class="w-full bg-white rounded-2xl p-5 sm:p-6 border border-[#ECE3D2] shadow-xs space-y-4">
+                    <div>
+                        <div class="flex items-center gap-2 mb-1">
+                            <div class="w-4 h-[1.5px] bg-[#C49520]"></div>
+                            <span class="text-[9px] font-extrabold uppercase tracking-widest text-[#996515]">Order Overview</span>
+                        </div>
+                        <h2 class="font-serif text-xl sm:text-2xl font-bold text-[#1E1915]">Order Summary</h2>
+                        <p class="text-xs text-[#78716C] font-bold uppercase tracking-wider mt-1">
+                            {{ count($cart) }} item(s) selected
+                        </p>
+                    </div>
+
+                    <div class="space-y-3 border-t border-[#ECE3D2] pt-4">
+                        <div class="flex justify-between items-center">
+                            <span class="text-xs sm:text-sm text-[#78716C] font-medium">Subtotal</span>
+                            <span class="text-sm font-bold text-[#1E1915]">₱{{ number_format($subtotal) }}</span>
+                        </div>
+                        <div class="flex justify-between items-center" x-show="shippingQuote?.provider_code !== 'store_pickup'" x-cloak>
+                            <span class="text-xs sm:text-sm text-[#78716C] font-medium">Estimated Delivery</span>
+                            <span class="text-sm font-bold text-[#1E1915]">
+                                <span x-show="currentShippingFee > 0" x-text="'₱' + Number(currentShippingFee).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })"></span>
+                                <span x-show="!currentShippingFee && !loadingQuotes" class="text-gray-400 text-xs font-semibold">Calculated at checkout</span>
+                                <span x-show="loadingQuotes" class="text-amber-600 text-xs font-semibold">Calculating...</span>
+                            </span>
+                        </div>
+                        <div class="flex justify-between items-center pt-3 border-t border-dashed border-[#ECE3D2]">
+                            <span class="text-sm sm:text-base font-bold text-[#1E1915]">Total Payment</span>
+                            <span class="text-2xl lg:text-3xl font-black text-[#1E1915]" 
+                                  x-text="'₱' + ({{ (float)$subtotal }} + Number(currentShippingFee)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })">
+                                ₱{{ number_format($subtotal) }}
+                            </span>
+                        </div>
+                    </div>
+
+                    {{-- Primary action buttons inside summary card (Desktop only - mobile uses sticky bottom bar) --}}
+                    <template x-if="step === 1">
+                        <div class="space-y-2 hidden lg:block">
+                            <div x-show="addressStepError" x-cloak
+                                 class="text-[10px] font-bold text-red-500 bg-red-50 border border-red-100 rounded-xl px-3 py-2 text-center"
+                                 x-text="addressStepError"></div>
+                            <button type="button" @click="validateStep1()" class="w-full bg-[#1E1915] text-[#DFC97A] hover:bg-black py-3.5 rounded-xl text-xs sm:text-sm font-bold uppercase tracking-wider shadow-md hover:shadow-black/20 border border-[#D4AF37]/30 transition-all transform active:scale-[0.99] flex items-center justify-center gap-2 cursor-pointer">
+                                <span>Proceed to Payment</span>
+                                <svg class="w-4 h-4 text-[#DFC97A]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M14 5l7 7m0 0l-7 7m7-7H3"/></svg>
+                            </button>
+                        </div>
+                    </template>
+                    <template x-if="step === 2">
+                        <div class="hidden lg:block">
+                            <button type="button" 
+                                    @click="requestPlaceOrder()" 
+                                    :disabled="aiChecking || isPlacingOrder"
+                                    :class="(aiChecking || isPlacingOrder) ? 'opacity-60 cursor-not-allowed bg-[#1E1915]/80' : 'hover:bg-black active:scale-[0.99] cursor-pointer shadow-md'"
+                                    class="w-full bg-[#1E1915] text-[#DFC97A] border border-[#D4AF37]/30 py-3.5 rounded-xl text-xs sm:text-sm font-bold uppercase tracking-wider transition-all flex items-center justify-center gap-2">
+                                <span x-show="!aiChecking && !isPlacingOrder" class="inline-flex items-center gap-2">
+                                    <span>Place Order</span>
+                                    <svg class="w-4 h-4 text-[#DFC97A]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"/></svg>
+                                </span>
+                                <span x-show="aiChecking && !isPlacingOrder" x-cloak class="inline-flex items-center gap-2">
+                                    <svg class="w-4 h-4 animate-spin text-[#DFC97A]" fill="none" viewBox="0 0 24 24">
+                                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                                    </svg>
+                                    <span>Scanning Receipt...</span>
+                                </span>
+                                <span x-show="isPlacingOrder" x-cloak class="inline-flex items-center gap-2">
+                                    <svg class="w-4 h-4 animate-spin text-[#DFC97A]" fill="none" viewBox="0 0 24 24">
+                                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                                    </svg>
+                                    <span>Placing Order...</span>
+                                </span>
+                            </button>
+                        </div>
+                    </template>
+
+                    <div class="bg-[#FAF6EE] rounded-2xl p-3.5 border border-[#E2D9C8] text-[11px] text-[#78716C] leading-relaxed space-y-1">
+                        <div class="font-bold text-[#1E1915] flex items-center gap-1.5">
+                            <svg class="w-3.5 h-3.5 text-[#C49520]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z"/></svg>
+                            LumBarong Buyer Protection
+                        </div>
+                        <p class="text-[10px]">Your order payment is securely processed and verified directly by the seller before fulfillment.</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </form>
+    </div>
+
+    <!-- Mobile Sticky Place Order / Proceed to Payment Bar (Mobile Only: lg:hidden) -->
+    <div class="fixed inset-x-0 bottom-0 z-50 bg-white/95 backdrop-blur-md border-t border-gray-200 shadow-[0_-4px_25px_rgba(0,0,0,0.08)] px-4 py-3 sm:py-4 lg:hidden"
+         style="position: fixed; bottom: 0 !important; left: 0 !important; right: 0 !important; width: 100% !important; margin: 0 !important; padding-bottom: max(12px, env(safe-area-inset-bottom, 12px)) !important;"
+         x-data="{ showCheckoutBreakdown: false }">
+
+        <div class="max-w-4xl mx-auto">
+            {{-- Expandable Price Breakdown --}}
+            <div x-show="showCheckoutBreakdown" 
+                 x-cloak
+                 x-transition
+                 class="mb-3 p-4 bg-gray-50 rounded-2xl border border-gray-100 text-xs space-y-2">
+                <div class="flex justify-between items-center text-gray-500">
+                    <span>Subtotal ({{ count($cart) }} item{{ count($cart) > 1 ? 's' : '' }})</span>
+                    <span class="font-bold text-black">₱{{ number_format($subtotal) }}</span>
+                </div>
+                <div class="flex justify-between items-center text-gray-500" x-show="shippingQuote?.provider_code !== 'store_pickup'" x-cloak>
+                    <span>Estimated Shipping</span>
+                    <span class="font-bold text-black">
+                        <span x-show="currentShippingFee > 0" x-text="'₱' + Number(currentShippingFee).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })"></span>
+                        <span x-show="!currentShippingFee && !loadingQuotes" class="text-gray-400 text-xs">Calculated at checkout</span>
+                        <span x-show="loadingQuotes" class="text-amber-600 text-xs">Calculating...</span>
+                    </span>
+                </div>
+            </div>
+
+            <div class="flex items-center justify-between gap-3">
+                {{-- Savings & Total Breakdown Toggle --}}
+                <div class="flex-1 min-w-0 pl-1">
+                    <button type="button" @click="showCheckoutBreakdown = !showCheckoutBreakdown" class="inline-flex items-center gap-1 text-[10px] sm:text-xs font-bold uppercase tracking-widest text-gray-400 hover:text-black cursor-pointer">
+                        <span>Total Payment</span>
+                        <svg class="w-3 h-3 transition-transform" :class="showCheckoutBreakdown ? 'rotate-180' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
+                        </svg>
+                    </button>
+                    <div class="text-lg sm:text-xl font-black text-[#1E1915] leading-tight"
+                         x-text="'₱' + ({{ (float)$subtotal }} + Number(currentShippingFee)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })">
+                        ₱{{ number_format($subtotal) }}
+                    </div>
+                </div>
+
+                {{-- Step 1 Button --}}
+                <template x-if="step === 1">
+                    <div class="flex flex-col items-end gap-1">
+                        <button type="button" @click="validateStep1()" class="px-6 sm:px-8 py-3 bg-[#1E1915] text-white text-xs sm:text-sm font-bold uppercase tracking-widest rounded-xl shadow-md border border-[#D4AF37]/30 hover:bg-black transition-all cursor-pointer">
+                            Proceed to Payment
+                        </button>
+                        <div x-show="addressStepError" x-cloak
+                             class="text-[9px] font-bold text-red-500 text-right max-w-45"
+                             x-text="addressStepError"></div>
+                    </div>
+                </template>
+
+                {{-- Step 2 Dual Button --}}
+                <template x-if="step === 2">
+                    <div class="flex items-center gap-2 sm:gap-3">
+                        <button type="button" @click="step = 1" class="w-10 sm:w-12 h-11 border border-gray-200 rounded-xl flex items-center justify-center text-gray-500 hover:bg-gray-50 cursor-pointer">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+                        </button>
+                        <button type="button" 
+                                @click="requestPlaceOrder()" 
+                                :disabled="aiChecking || isPlacingOrder"
+                                :class="(aiChecking || isPlacingOrder) ? 'opacity-60 cursor-not-allowed bg-[#1E1915]/80' : 'hover:bg-black active:scale-95 cursor-pointer shadow-md'"
+                                class="px-6 sm:px-8 py-3 bg-[#1E1915] text-white text-xs sm:text-sm font-bold uppercase tracking-widest rounded-xl border border-[#D4AF37]/30 transition-all flex items-center gap-1.5">
+                            <span x-show="!aiChecking && !isPlacingOrder">Place Order</span>
+                            <span x-show="aiChecking && !isPlacingOrder" x-cloak class="flex items-center gap-1.5">
+                                <svg class="w-3.5 h-3.5 animate-spin text-[#D4AF37]" fill="none" viewBox="0 0 24 24">
+                                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                                </svg>
+                                <span>Scanning...</span>
+                            </span>
+                            <span x-show="isPlacingOrder" x-cloak class="flex items-center gap-1.5">
+                                <svg class="w-3.5 h-3.5 animate-spin text-[#D4AF37]" fill="none" viewBox="0 0 24 24">
+                                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                                </svg>
+                                <span>Placing...</span>
+                            </span>
+                        </button>
+                    </div>
+                </template>
+            </div>
+        </div>
+    </div>
+
+
+    <!-- Step 1: Shop Policy Notice Modal (Shown when clicking Proceed to Payment) -->
+    <div x-show="showPolicyModal" class="fixed inset-0 z-110 flex items-center justify-center p-4" style="display: none;" x-cloak>
+        <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" @click="showPolicyModal = false"></div>
+        <div @click.away="showPolicyModal = false" class="relative bg-white w-full max-w-lg rounded-3xl shadow-2xl p-6 sm:p-8 space-y-5 max-h-[90vh] overflow-y-auto custom-scrollbar" x-transition>
+            <div class="text-center">
+                <div class="w-14 h-14 rounded-full bg-amber-50 flex items-center justify-center mx-auto mb-3 border border-amber-200/50">
+                    <svg class="w-7 h-7 text-[#8C6D1F]" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z"></path>
+                    </svg>
+                </div>
+                <h3 class="font-serif text-xl sm:text-2xl font-bold text-black mb-1.5">Shop Policy Notice</h3>
+                <p class="text-xs text-gray-500 leading-relaxed max-w-md mx-auto">
+                    Please review and accept the shop’s cancellation and refund policies before proceeding to payment.
+                </p>
+            </div>
+
+            {{-- Policy Notice Box --}}
+            <div class="bg-amber-50/80 border border-amber-200/80 rounded-2xl p-4 text-left space-y-1.5">
+                <div class="flex items-center gap-1.5 text-xs font-bold text-[#8C6D1F] uppercase tracking-wider">
+                    <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                    <span>Important Policy Notice</span>
+                </div>
+                <p class="text-xs text-amber-950 leading-relaxed">
+                    <strong>Important:</strong> Please review the shop’s cancellation and refund policy before placing your order. Once payment is confirmed, cancellation may not be allowed, depending on the shop’s policy. Some shops may not accept cancellations or refunds after payment confirmation. Please make sure your order details are correct and that you wish to proceed before completing your purchase.
+                </p>
+            </div>
+
+            {{-- Per-Shop Policies Section --}}
+            @php
+                $orderSellers = (!empty($sellers) && $sellers->count() > 0) ? $sellers : ($seller ? collect([$seller]) : collect());
+            @endphp
+            @if($orderSellers->count() > 0)
+            <div class="space-y-2">
+                <div class="text-[10px] font-bold text-gray-400 uppercase tracking-widest px-1">Artisan Shop Policies</div>
+                <div class="space-y-2">
+                    @foreach($orderSellers as $s)
+                    <div class="p-3 bg-stone-50/80 rounded-2xl border border-stone-200 text-left text-xs space-y-2" x-data="{ expanded: false }">
+                        <div class="flex items-center justify-between cursor-pointer select-none" @click="expanded = !expanded">
+                            <span class="font-bold text-gray-900 flex items-center gap-1.5 truncate">
+                                <span class="px-1.5 py-0.5 bg-[#1E1915] text-[#D4AF37] border border-[#D4AF37]/30 text-[8px] font-black rounded uppercase shrink-0">Artisan</span>
+                                <span class="truncate">{{ $s->shopName ?: $s->name }}</span>
+                            </span>
+                            <button type="button" class="text-[10px] font-bold text-[#8C6D1F] flex items-center gap-1 shrink-0 ml-2 hover:underline cursor-pointer">
+                                <span x-text="expanded ? 'Hide Policies' : 'View Policies'"></span>
+                                <svg class="w-3 h-3 transition-transform" :class="expanded ? 'rotate-180' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
+                            </button>
+                        </div>
+                        <div x-show="expanded" x-collapse class="space-y-2 pt-2 border-t border-stone-200 text-[11px] text-gray-600">
+                            <div>
+                                <span class="font-bold text-amber-800 block text-[10px] uppercase tracking-wider">Cancellation Policy:</span>
+                                <p class="mt-0.5 leading-relaxed bg-white/80 p-2 rounded-xl border border-stone-100">{{ $s->getCancellationPolicy() }}</p>
+                            </div>
+                            <div>
+                                <span class="font-bold text-blue-800 block text-[10px] uppercase tracking-wider">Refund & Return Policy:</span>
+                                <p class="mt-0.5 leading-relaxed bg-white/80 p-2 rounded-xl border border-stone-100">{{ $s->getRefundPolicy() }}</p>
+                            </div>
+                        </div>
+                    </div>
+                    @endforeach
+                </div>
+            </div>
+            @endif
+
+            {{-- Consent Checkbox --}}
+            <label class="flex items-start gap-3 cursor-pointer text-left select-none bg-stone-50/80 hover:bg-stone-50 p-3.5 rounded-2xl border border-stone-200 transition-all">
+                <input type="checkbox" x-model="policyAccepted" class="mt-0.5 w-4 h-4 rounded text-[#D4AF37] accent-[#D4AF37] focus:ring-[#D4AF37] cursor-pointer shrink-0">
+                <span class="text-xs text-gray-700 leading-relaxed font-medium">
+                    I understand that once my payment is confirmed, my order may not be cancellable or refundable depending on the shop’s policy. I have reviewed the shop’s cancellation and refund policy and wish to proceed with this purchase.
+                </span>
+            </label>
+
+            {{-- Modal Buttons --}}
+            <div class="flex gap-3 pt-1">
+                <button type="button" @click="showPolicyModal = false"
+                    class="flex-1 py-3.5 rounded-xl border border-gray-200 text-[10px] font-bold uppercase tracking-widest text-gray-600 hover:bg-gray-50 transition-all cursor-pointer">
+                    Go Back
+                </button>
+                <button type="button" @click="proceedToPaymentStep()"
+                    :disabled="!policyAccepted"
+                    :class="!policyAccepted ? 'opacity-40 cursor-not-allowed bg-gray-400' : 'bg-[#1E1915] text-white border border-[#D4AF37]/30 hover:bg-black cursor-pointer shadow-md active:scale-95'"
+                    class="flex-1 py-3.5 rounded-xl text-white text-[10px] font-bold uppercase tracking-widest transition-all">
+                    Proceed to Payment
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Step 2: Place Order Confirmation Modal (Final check before submitting order) -->
+    <div x-show="showConfirmModal" class="fixed inset-0 z-110 flex items-center justify-center p-4" style="display: none;" x-cloak>
+        <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" @click="showConfirmModal = false"></div>
+        <div @click.away="showConfirmModal = false" class="relative bg-white w-full max-w-lg rounded-3xl shadow-2xl p-6 sm:p-8 space-y-5 max-h-[90vh] overflow-y-auto custom-scrollbar" x-transition>
+            <div class="text-center">
+                <div class="w-14 h-14 rounded-full bg-emerald-50 flex items-center justify-center mx-auto mb-3 border border-emerald-200/50">
+                    <svg class="w-7 h-7 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"></path>
+                    </svg>
+                </div>
+                <h3 class="font-serif text-xl sm:text-2xl font-bold text-black mb-1.5">Confirm Your Order</h3>
+                <p class="text-xs text-gray-500 leading-relaxed max-w-md mx-auto"
+                   x-text="paymentMethod === 'COD' ? 'Please ensure that your delivery address and order details are accurate before placing your order.' : 'Please ensure that your delivery address and payment receipt details are accurate before placing your order.'">
+                    Please ensure that your delivery address and order details are accurate before placing your order.
+                </p>
+            </div>
+
+            {{-- Summary Card --}}
+            <div class="bg-gray-50/90 border border-gray-200/80 rounded-2xl p-4 text-left space-y-2 text-xs">
+                <div class="flex justify-between items-center text-gray-600">
+                    <span>Payment Method:</span>
+                    <span class="font-bold text-gray-900" x-text="paymentMethod"></span>
+                </div>
+                <div x-show="paymentMethod !== 'COD'" class="flex justify-between items-center text-gray-600">
+                    <span>Reference Number:</span>
+                    <span class="font-mono font-bold text-gray-900" x-text="paymentRef"></span>
+                </div>
+                <div class="flex justify-between items-center text-gray-600 pt-2 border-t border-gray-200">
+                    <span class="font-bold text-gray-900">Total Payment:</span>
+                    <span class="font-black text-[#1E1915] text-base"
+                          x-text="'₱' + ({{ (float)$subtotal }} + Number(currentShippingFee)).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })">
+                        ₱{{ number_format($subtotal) }}
+                    </span>
+                </div>
+            </div>
+
+            {{-- Modal Buttons --}}
+            <div class="flex gap-3 pt-1">
+                <button type="button" @click="showConfirmModal = false"
+                    class="flex-1 py-3.5 rounded-xl border border-gray-200 text-[10px] font-bold uppercase tracking-widest text-gray-600 hover:bg-gray-50 transition-all cursor-pointer">
+                    Go Back
+                </button>
+                <button type="button" @click="confirmPlaceOrder()"
+                    :disabled="isPlacingOrder"
+                    :class="isPlacingOrder ? 'opacity-60 cursor-not-allowed bg-[#1E1915]/80' : 'hover:bg-black cursor-pointer shadow-md active:scale-95'"
+                    class="flex-1 py-3.5 rounded-xl bg-[#1E1915] text-white border border-[#D4AF37]/30 text-[10px] font-bold uppercase tracking-widest transition-all flex items-center justify-center gap-2">
+                    <span x-show="!isPlacingOrder">Yes, Place Order</span>
+                    <span x-show="isPlacingOrder" x-cloak class="inline-flex items-center gap-2">
+                        <svg class="w-3.5 h-3.5 animate-spin text-[#D4AF37]" fill="none" viewBox="0 0 24 24">
+                            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                        </svg>
+                        <span>Placing Order...</span>
+                    </span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Fullscreen Loading Overlay during Order Placement -->
+    <div x-show="isPlacingOrder" x-cloak class="fixed inset-0 z-120 bg-black/70 backdrop-blur-xs flex flex-col items-center justify-center p-4 text-center">
+        <div class="bg-white rounded-3xl p-8 max-w-sm w-full shadow-2xl border border-gray-100 flex flex-col items-center gap-4 animate-in fade-in zoom-in-95 duration-200">
+            <div class="w-16 h-16 rounded-2xl bg-[#FAF5E6] border border-[#D4AF37]/30 flex items-center justify-center text-[#D4AF37]">
+                <svg class="w-8 h-8 animate-spin" fill="none" viewBox="0 0 24 24">
+                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                </svg>
+            </div>
+            <div>
+                <h4 class="font-serif text-lg font-bold text-gray-900">Placing Your Order</h4>
+                <p class="text-xs text-gray-500 mt-1 leading-relaxed"
+                   x-text="paymentMethod === 'COD' ? 'Please wait while we process and secure your order. Do not refresh or close this page.' : 'Please wait while we secure your order and verify payment details. Do not refresh or close this page.'">
+                    Please wait while we process and secure your order. Do not refresh or close this page.
+                </p>
+            </div>
+        </div>
+    </div>
+
+    <!-- Address Book Modal -->
+    <div x-show="showAddressModal" class="fixed inset-0 z-9999 flex items-center justify-center p-4" x-cloak>
+        <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" @click="showAddressModal = false"></div>
+        <div class="relative bg-white w-full max-w-lg rounded-3xl shadow-2xl overflow-hidden" x-transition>
+            <div class="p-6 border-b border-gray-100 flex justify-between items-center">
+                <div class="flex items-center gap-2">
+                    <div class="w-4 h-[1.5px] bg-[#D4AF37]"></div>
+                    <h3 class="font-serif text-xl font-bold text-gray-900">Select Delivery Address</h3>
+                </div>
+                <button @click="showAddressModal = false" class="text-gray-400 hover:text-black">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                </button>
+            </div>
+            <div class="p-6 space-y-3.5 max-h-[60vh] overflow-y-auto custom-scrollbar">
+                <template x-for="addr in addresses" :key="addr.id">
+                    <div class="border-2 rounded-2xl p-4 cursor-pointer transition-all hover:border-[#D4AF37] relative group" :class="address.id === addr.id ? 'border-[#D4AF37] bg-[#FAF5E6]/40 shadow-xs' : 'border-gray-100'" @click="selectAddress(addr)">
+                        <div class="flex items-start justify-between gap-3">
+                            <div class="flex gap-3.5 flex-1">
+                                <div class="w-9 h-9 rounded-xl bg-[#FAF5E6] text-[#8C6D1F] border border-[#D4AF37]/30 flex items-center justify-center shrink-0 mt-0.5">
+                                    <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"></path></svg>
+                                </div>
+                                <div>
+                                    <div class="text-sm font-bold text-black" x-text="addr.recipientName"></div>
+                                    <div class="text-[10px] text-gray-500 font-bold mt-0.5" x-text="addr.phone"></div>
+                                    <p class="text-xs text-gray-600 mt-1.5 leading-relaxed" x-text="addr.houseNo + ' ' + (addr.street ? addr.street + ', ' : '') + (addr.barangay ? addr.barangay + ', ' : '') + addr.city"></p>
+                                </div>
+                            </div>
+                            <button type="button" @click.stop="openEditAddress(addr)" class="text-xs font-bold text-[#8C6D1F] hover:underline px-2 py-1 rounded hover:bg-[#FAF5E6] transition-colors">
+                                Edit
+                            </button>
+                        </div>
+                    </div>
+                </template>
+                <div class="flex flex-col sm:flex-row gap-3 pt-2">
+                    <button type="button" @click="openAddAddress()" class="flex-1 flex items-center justify-center gap-2 p-3.5 border-2 border-dashed border-[#D4AF37]/50 rounded-2xl text-xs font-bold uppercase tracking-wider text-[#8C6D1F] hover:bg-[#FAF5E6]/50 transition-all">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path></svg>
+                        Add New Address
+                    </button>
+                    <a href="{{ route('profile.addresses') }}" class="flex-1 flex items-center justify-center gap-2 p-3.5 border border-gray-200 rounded-2xl text-xs font-bold uppercase tracking-wider text-gray-500 hover:text-black hover:border-black transition-all text-center">
+                        Manage Saved Addresses
+                    </a>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Edit / Add Address Modal -->
+    <div x-show="showEditAddressModal" class="fixed inset-0 z-10000 flex items-center justify-center p-4" x-cloak>
+        <div class="absolute inset-0 bg-black/60 backdrop-blur-sm" @click="showEditAddressModal = false"></div>
+        <div class="relative bg-white w-full max-w-lg rounded-3xl shadow-2xl overflow-hidden p-6 sm:p-8 space-y-5 max-h-[90vh] overflow-y-auto" x-transition>
+            <div class="flex items-center justify-between border-b border-gray-100 pb-4">
+                <div class="flex items-center gap-2">
+                    <div class="w-4 h-[1.5px] bg-[#D4AF37]"></div>
+                    <h3 class="font-serif text-xl font-bold text-gray-900" x-text="editForm.id ? 'Edit Delivery Address' : 'Add New Address'"></h3>
+                </div>
+                <button type="button" @click="showEditAddressModal = false" class="text-gray-400 hover:text-black">
+                    <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
+                </button>
+            </div>
+
+            <div x-show="addressError" x-cloak x-text="addressError" class="p-3 bg-red-50 border border-red-200 text-red-600 rounded-xl text-xs font-bold"></div>
+
+            {{-- Real-Time Interactive Map Location Pinpointer --}}
+            <div class="space-y-2 pb-3 border-b border-[#ECE3D2]">
+                <div class="flex items-center justify-between gap-2">
+                    <label style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#996515;margin:0;">
+                        Pin Exact Delivery Location
+                    </label>
+                    <button type="button"
+                            @click="locateUserGps()"
+                            :disabled="isLocatingGps"
+                            style="background-color:#FAF5EA;border:1px solid #E6D8BA;color:#8C6212;padding:5px 10px;border-radius:10px;font-size:11px;font-weight:700;display:inline-flex;align-items:center;gap:6px;cursor:pointer;transition:all 0.2s;white-space:nowrap;"
+                            class="hover:bg-[#EAE2D2] disabled:opacity-50 shadow-xs">
+                        <template x-if="isLocatingGps">
+                            <svg class="w-3.5 h-3.5 animate-spin text-[#8C6212]" fill="none" viewBox="0 0 24 24"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path></svg>
+                        </template>
+                        <template x-if="!isLocatingGps">
+                            <svg class="w-3.5 h-3.5 text-[#8C6212]" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"/><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+                        </template>
+                        <span x-text="isLocatingGps ? 'Locating GPS...' : 'Use Current Location'"></span>
+                    </button>
+                </div>
+
+                {{-- Map Search Input --}}
+                <div style="position:relative;display:flex;align-items:center;width:100%;">
+                    <div style="position:absolute;left:11px;display:flex;align-items:center;pointer-events:none;color:#8C827A;z-index:5;">
+                        <svg width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+                    </div>
+                    <input type="text"
+                           x-model="mapSearchQuery"
+                           @keydown.enter.prevent="searchMapLocation()"
+                           placeholder="Search street, barangay, or landmark to drop pin..."
+                           style="width:100%;height:38px;padding-left:36px;padding-right:80px;background-color:#FFFFFF;border:1px solid #D8CEBE;border-radius:12px;font-size:12px;color:#1E1915;outline:none;box-shadow:inset 0 1px 2px rgba(0,0,0,0.03);transition:border-color 0.2s;"
+                           class="focus:border-[#996515]">
+                    <button type="button"
+                            @click="searchMapLocation()"
+                            :disabled="pinSearching"
+                            style="position:absolute;right:4px;height:30px;padding:0 12px;background-color:#1E1915;color:#DFC97A;border:none;border-radius:8px;font-size:10px;font-weight:800;letter-spacing:0.08em;text-transform:uppercase;cursor:pointer;transition:all 0.2s;display:flex;align-items:center;justify-content:center;z-index:5;"
+                            class="hover:bg-black disabled:opacity-50">
+                        <span x-text="pinSearching ? '...' : 'Search'"></span>
+                    </button>
+                </div>
+
+                {{-- Leaflet Map Container --}}
+                <div style="height:190px;border-radius:14px;overflow:hidden;border:1px solid #ECE3D2;position:relative;z-index:10;box-shadow:inset 0 1px 4px rgba(0,0,0,0.06);"
+                     x-ref="addressMapContainer"></div>
+
+                {{-- Detected Location Bar --}}
+                <div class="p-2.5 bg-[#FAF8F5] border border-[#ECE3D2] rounded-xl flex items-center justify-between gap-2 text-[10px]">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                        <span class="w-2 h-2 rounded-full bg-emerald-500 shrink-0 animate-pulse"></span>
+                        <span class="text-[#78716C] font-medium truncate" x-text="detectedLocationName || 'Drag pin or tap on map to lock coordinates'"></span>
+                    </div>
+                    <span class="shrink-0 px-2 py-0.5 bg-[#1E1915] text-[#DFC97A] text-[9px] font-black rounded-md uppercase tracking-wider"
+                          x-text="editForm.latitude && editForm.longitude ? 'Pin Locked' : 'Set Pin'"></span>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+                <div class="col-span-1 sm:col-span-2 space-y-1">
+                    <label class="text-[10px] font-bold text-gray-500 uppercase tracking-wider block">Recipient Full Name <span class="text-[#8C6D1F]">*</span></label>
+                    <input type="text" x-model="editForm.recipientName" @input="editForm.recipientName = editForm.recipientName.replace(/[^a-zA-Z\s\.\,\'\-]/g, '')" placeholder="e.g. John Doe (letters only)" class="w-full px-4 py-2.5 bg-gray-50/50 border border-gray-200 rounded-xl text-sm font-semibold outline-none focus:border-[#D4AF37] focus:bg-white transition-all">
+                </div>
+
+                <div class="col-span-1 sm:col-span-2 space-y-1">
+                    <label class="text-[10px] font-bold text-gray-500 uppercase tracking-wider block">Phone Number <span class="text-[#8C6D1F]">*</span></label>
+                    <input type="text" x-model="editForm.phone" @input="editForm.phone = editForm.phone.replace(/[^0-9]/g, '').slice(0, 11)" placeholder="e.g. 09123456789 (11 digits)" inputmode="numeric" maxlength="11" class="w-full px-4 py-2.5 bg-gray-50/50 border border-gray-200 rounded-xl text-sm font-semibold outline-none focus:border-[#D4AF37] focus:bg-white transition-all">
+                </div>
+
+                <div class="col-span-1 sm:col-span-2 space-y-1">
+                    <label class="text-[10px] font-bold text-gray-500 uppercase tracking-wider block">House / Building / Unit No. <span class="text-[#8C6D1F]">*</span></label>
+                    <input type="text" x-model="editForm.houseNo" placeholder="e.g. Block 1 Lot 2 Mango St." class="w-full px-4 py-2.5 bg-gray-50/50 border border-gray-200 rounded-xl text-sm font-semibold outline-none focus:border-[#D4AF37] focus:bg-white transition-all">
+                </div>
+
+                <!-- Region, Province, City, Barangay Dropdown Selector -->
+                <div class="col-span-1 sm:col-span-2 relative space-y-1">
+                    <label class="text-[10px] font-bold text-gray-500 uppercase tracking-wider block">Region, Province, City, Barangay <span class="text-[#8C6D1F]">*</span></label>
+                    <div @click="toggleLocationDropdown()"
+                         class="w-full px-4 py-2.5 bg-gray-50/50 border border-gray-200 rounded-xl text-xs sm:text-sm font-semibold outline-none focus:border-[#D4AF37] focus:bg-white flex items-center justify-between cursor-pointer transition-all">
+                        <span class="truncate" :class="getLocationSummary() ? 'text-gray-900 font-bold' : 'text-gray-400'" x-text="getLocationSummary() || 'Select Region, Province, City, Barangay'"></span>
+                        <svg class="w-4 h-4 text-gray-400 transition-transform duration-200 shrink-0" :class="locationDropdownOpen ? 'rotate-180' : ''" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
+                        </svg>
+                    </div>
+
+                    <!-- Location Dropdown Panel -->
+                    <div x-show="locationDropdownOpen"
+                         @click.away="locationDropdownOpen = false"
+                         class="absolute left-0 right-0 z-50 mt-1 bg-white border border-gray-200 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-87.5"
+                         x-cloak>
+
+                         <!-- Tabs -->
+                         <div class="flex border-b border-gray-150 bg-gray-50 text-[11px] font-bold text-gray-500">
+                             <button @click="activeTab = 'region'"
+                                     type="button"
+                                     :class="activeTab === 'region' ? 'text-[#8C6D1F] border-b-2 border-[#D4AF37] bg-white' : ''"
+                                     class="flex-1 py-2.5 text-center border-b border-transparent hover:bg-white transition-colors">
+                                 Region
+                             </button>
+                             <button @click="if(selectedRegion && hasProvinces) activeTab = 'province'"
+                                     type="button"
+                                     :disabled="!selectedRegion || !hasProvinces"
+                                     :class="activeTab === 'province' ? 'text-[#8C6D1F] border-b-2 border-[#D4AF37] bg-white' : ''"
+                                     class="flex-1 py-2.5 text-center border-b border-transparent hover:bg-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-1">
+                                 Province
+                                 <span x-show="!selectedRegion" class="text-[10px] text-red-500">🚫</span>
+                             </button>
+                             <button @click="if(selectedProvince || (selectedRegion && !hasProvinces)) activeTab = 'city'"
+                                     type="button"
+                                     :disabled="!selectedProvince && (hasProvinces || !selectedRegion)"
+                                     :class="activeTab === 'city' ? 'text-[#8C6D1F] border-b-2 border-[#D4AF37] bg-white' : ''"
+                                     class="flex-1 py-2.5 text-center border-b border-transparent hover:bg-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-1">
+                                 City
+                                 <span x-show="!selectedProvince && hasProvinces" class="text-[10px] text-red-500">🚫</span>
+                             </button>
+                             <button @click="if(selectedCity) activeTab = 'barangay'"
+                                     type="button"
+                                     :disabled="!selectedCity"
+                                     :class="activeTab === 'barangay' ? 'text-[#8C6D1F] border-b-2 border-[#D4AF37] bg-white' : ''"
+                                     class="flex-1 py-2.5 text-center border-b border-transparent hover:bg-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-1">
+                                 Barangay
+                                 <span x-show="!selectedCity" class="text-[10px] text-red-500">🚫</span>
+                             </button>
+                         </div>
+
+                         <!-- Inline Search Field -->
+                         <div class="p-2 border-b border-gray-100 bg-gray-50/50">
+                             <input type="text" x-model="locationSearch" :placeholder="'Search ' + activeTab + '...'"
+                                    class="w-full h-8 px-3 bg-white border border-gray-200 rounded-lg text-xs outline-none focus:border-[#D4AF37] transition-colors">
+                         </div>
+
+                         <!-- Scrollable List -->
+                         <div class="flex-1 overflow-y-auto min-h-45 max-h-55 divide-y divide-gray-50 text-xs">
+                             <!-- Loading Geo Data Spinner -->
+                             <div x-show="loadingGeoData" class="flex items-center justify-center py-10 text-xs text-gray-400 gap-2">
+                                 <svg class="animate-spin h-4 w-4 text-[#D4AF37]" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                                     <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                                     <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+                                 </svg>
+                                 <span>Loading geographical data...</span>
+                             </div>
+
+                             <!-- Region List -->
+                             <template x-if="activeTab === 'region' && !loadingGeoData">
+                                 <div class="py-1">
+                                     <template x-for="reg in filteredGeoList(regionsList)" :key="reg.code">
+                                         <button type="button" @click="selectRegion(reg)"
+                                              :class="selectedRegion?.code === reg.code ? 'bg-[#FAF5E6] text-[#8C6D1F] font-bold' : 'text-gray-700 hover:bg-gray-50'"
+                                              class="w-full text-left px-4 py-2.5 text-xs transition-colors flex items-center justify-between">
+                                              <span x-text="reg.name + ' (' + reg.regionName + ')'"></span>
+                                              <span x-show="selectedRegion?.code === reg.code" class="text-xs text-[#8C6D1F]">✓</span>
+                                         </button>
+                                     </template>
+                                 </div>
+                             </template>
+
+                             <!-- Province List -->
+                             <template x-if="activeTab === 'province' && !loadingGeoData">
+                                 <div class="py-1">
+                                     <template x-for="prov in filteredGeoList(provincesList)" :key="prov.code">
+                                         <button type="button" @click="selectProvince(prov)"
+                                              :class="selectedProvince?.code === prov.code ? 'bg-[#FAF5E6] text-[#8C6D1F] font-bold' : 'text-gray-700 hover:bg-gray-50'"
+                                              class="w-full text-left px-4 py-2.5 text-xs transition-colors flex items-center justify-between">
+                                              <span x-text="prov.name"></span>
+                                              <span x-show="selectedProvince?.code === prov.code" class="text-xs text-[#8C6D1F]">✓</span>
+                                         </button>
+                                     </template>
+                                 </div>
+                             </template>
+
+                             <!-- City List -->
+                             <template x-if="activeTab === 'city' && !loadingGeoData">
+                                 <div class="py-1">
+                                     <template x-for="ct in filteredGeoList(citiesList)" :key="ct.code">
+                                         <button type="button" @click="selectCity(ct)"
+                                              :class="selectedCity?.code === ct.code ? 'bg-[#FAF5E6] text-[#8C6D1F] font-bold' : 'text-gray-700 hover:bg-gray-50'"
+                                              class="w-full text-left px-4 py-2.5 text-xs transition-colors flex items-center justify-between">
+                                              <span x-text="ct.name"></span>
+                                              <span x-show="selectedCity?.code === ct.code" class="text-xs text-[#8C6D1F]">✓</span>
+                                         </button>
+                                     </template>
+                                 </div>
+                             </template>
+
+                             <!-- Barangay List -->
+                             <template x-if="activeTab === 'barangay' && !loadingGeoData">
+                                 <div class="py-1">
+                                     <template x-for="brgy in filteredGeoList(barangaysList)" :key="brgy.code">
+                                         <button type="button" @click="selectBarangay(brgy)"
+                                              :class="selectedBarangay?.code === brgy.code ? 'bg-[#FAF5E6] text-[#8C6D1F] font-bold' : 'text-gray-700 hover:bg-gray-50'"
+                                              class="w-full text-left px-4 py-2.5 text-xs transition-colors flex items-center justify-between">
+                                              <span x-text="brgy.name"></span>
+                                              <span x-show="selectedBarangay?.code === brgy.code" class="text-xs text-[#8C6D1F]">✓</span>
+                                         </button>
+                                     </template>
+                                 </div>
+                             </template>
+
+                             <!-- Empty Geo Results -->
+                             <div x-show="!loadingGeoData && filteredGeoList(getCurrentTabList()).length === 0"
+                                  class="p-8 text-center text-xs text-gray-400">
+                                  No items found.
+                             </div>
+                         </div>
+                    </div>
+                </div>
+
+                <div class="col-span-1 sm:col-span-2 space-y-1">
+                    <label class="text-[10px] font-bold text-gray-500 uppercase tracking-wider block">Street (Optional)</label>
+                    <input type="text" x-model="editForm.street" placeholder="e.g. Mango St." class="w-full px-4 py-2.5 bg-gray-50/50 border border-gray-200 rounded-xl text-sm font-semibold outline-none focus:border-[#D4AF37] focus:bg-white transition-all">
+                </div>
+
+                <div class="col-span-1 sm:col-span-2 space-y-1">
+                    <label class="text-[10px] font-bold text-gray-500 uppercase tracking-wider block">Postal Code</label>
+                    <input type="text" x-model="editForm.postalCode" @input="editForm.postalCode = editForm.postalCode.replace(/[^0-9]/g, '').slice(0, 4)" placeholder="e.g. 4103 (4 digits)" inputmode="numeric" maxlength="4" class="w-full px-4 py-2.5 bg-gray-50/50 border border-gray-200 rounded-xl text-sm font-semibold outline-none focus:border-[#D4AF37] focus:bg-white transition-all">
+                </div>
+            </div>
+
+            <div class="flex gap-3 pt-4 border-t border-gray-100">
+                <button type="button" @click="showEditAddressModal = false" class="flex-1 py-3 border border-gray-200 text-xs font-bold uppercase tracking-wider text-gray-500 rounded-xl hover:bg-gray-50 transition-colors">
+                    Cancel
+                </button>
+                <button type="button" @click="saveEditAddress()" :disabled="savingAddress" class="flex-1 py-3 bg-[#1E1915] text-white border border-[#D4AF37]/30 text-xs font-bold uppercase tracking-wider rounded-xl hover:bg-black transition-colors shadow-md disabled:opacity-50">
+                    <span x-text="savingAddress ? 'Saving Address...' : 'Save Address'"></span>
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- QR Code Zoom Modal -->
+    <template x-if="showZoomModal">
+        <div 
+            class="fixed inset-0 z-9999 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+            @click="showZoomModal = false"
+            x-transition:enter="transition ease-out duration-200"
+            x-transition:enter-start="opacity-0"
+            x-transition:enter-end="opacity-100"
+            x-transition:leave="transition ease-in duration-150"
+            x-transition:leave-start="opacity-100"
+            x-transition:leave-end="opacity-0"
+        >
+            <div 
+                @click.stop
+                class="bg-white rounded-3xl border border-gray-100 shadow-2xl p-6 relative overflow-hidden max-w-sm w-full flex flex-col items-center justify-center"
+                x-transition:enter="transition ease-out duration-300 transform"
+                x-transition:enter-start="opacity-0 scale-95 translate-y-4"
+                x-transition:enter-end="opacity-100 scale-100 translate-y-0"
+                x-transition:leave="transition ease-in duration-200 transform"
+                x-transition:leave-start="opacity-100 scale-100 translate-y-0"
+                x-transition:leave-end="opacity-0 scale-95 translate-y-4"
+            >
+                <!-- Close Button -->
+                <button 
+                    @click="showZoomModal = false"
+                    class="absolute top-4 right-4 w-8 h-8 flex items-center justify-center rounded-full text-gray-400 hover:text-black hover:bg-gray-100 transition-colors"
+                >
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+                    </svg>
+                </button>
+
+                <!-- Modal Content -->
+                <div class="text-[9px] font-bold uppercase tracking-[0.2em] text-[#8C6D1F] mb-1.5 mt-1">Scan QR Code</div>
+                <h3 class="font-serif text-lg font-bold text-gray-900 leading-tight mb-4" x-text="paymentMethod === 'GCash' ? 'GCash Payment QR' : 'Maya Payment QR'"></h3>
+                
+                <div class="w-64 h-64 bg-gray-50 rounded-2xl overflow-hidden border border-gray-100 shadow-xs flex items-center justify-center p-4">
+                    <img :src="zoomImage" class="max-w-full max-h-full object-contain rounded-lg" alt="QR Code">
+                </div>
+
+                <p class="text-[10px] text-gray-400 font-medium text-center mt-4">Tap outside or press close to return.</p>
+            </div>
+        </div>
+    </template>
+</div>
+
+<script>
+function checkoutApp(initialAddress, initialAddresses, defaultPaymentMethod) {
+    return {
+        step: 1,
+        paymentMethod: defaultPaymentMethod || 'GCash',
+        address: initialAddress || {},
+        addresses: initialAddresses || [],
+        showAddressModal: false,
+        showPolicyModal: false,
+        showConfirmModal: false,
+        policyAccepted: false,
+        showEditAddressModal: false,
+        savingAddress: false,
+        addressError: '',
+        addressStepError: '',
+        editForm: {
+            id: null,
+            recipientName: "{{ addslashes(auth()->user()->name ?? '') }}",
+            phone: "{{ addslashes(auth()->user()->mobileNumber ?? '') }}",
+            houseNo: '',
+            street: '',
+            barangay: '',
+            city: '',
+            province: '',
+            postalCode: '',
+            latitude: null,
+            longitude: null
+        },
+        map: null,
+        marker: null,
+        mapSearchQuery: '',
+        pinSearching: false,
+        isLocatingGps: false,
+        detectedLocationName: '',
+        fileName: '',
+        filePreview: '',
+        screenshotError: '',
+        zoomImage: '',
+        showZoomModal: false,
+        paymentRef: '',
+        ocrExtracted: false,
+        refError: '',
+        isRefDuplicate: false,
+        refCheckTimer: null,
+        aiChecking: false,
+        isPlacingOrder: false,
+        aiVerificationResult: null,
+        scanId: 0,
+        fileScanned: false,
+
+        // Logistics State
+        shippingQuote: null,
+        shippingQuoteToken: '',
+        selectedProviderId: '',
+        shippingQuotesList: [],
+        isLocalCluster: false,
+        availablePaymentMethods: ['GCash', 'Maya'],
+        loadingQuotes: false,
+        quotesError: '',
+        currentShippingFee: 0,
+
+        init() {
+            this.fetchShippingQuotes();
+
+            this.$watch('address', () => {
+                this.fetchShippingQuotes();
+            });
+
+            this.$watch('paymentMethod', () => {
+                if (this.paymentMethod !== 'COD' && this.paymentRef) {
+                    this.validateRef();
+                    this.checkServerReference();
+                } else {
+                    this.refError = '';
+                }
+            });
+        },
+
+        selectQuote(q) {
+            this.shippingQuote = q;
+            this.selectedProviderId = q.provider_id;
+            this.currentShippingFee = Number(q.shipping_fee) || 0;
+        },
+
+        async fetchShippingQuotes() {
+            if (!this.address || !this.address.id) {
+                this.shippingQuote = null;
+                this.shippingQuoteToken = '';
+                this.selectedProviderId = '';
+                this.shippingQuotesList = [];
+                this.currentShippingFee = 0;
+                return;
+            }
+
+            this.loadingQuotes = true;
+            this.quotesError = '';
+
+            try {
+                const csrfToken = document.querySelector('input[name=_token]')?.value || 
+                                  document.querySelector('meta[name="csrf-token"]')?.content || '';
+                const payload = {
+                    address_id: this.address.id,
+                    mode: '{{ $mode }}'
+                };
+
+                const res = await fetch('/checkout/shipping-quote', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': csrfToken
+                    },
+                    body: JSON.stringify(payload)
+                });
+
+                const data = await res.json();
+
+                if (!res.ok) {
+                    this.shippingQuote = null;
+                    this.shippingQuoteToken = '';
+                    this.selectedProviderId = '';
+                    this.shippingQuotesList = [];
+                    this.currentShippingFee = 0;
+                    this.quotesError = data.message || 'Logistics service unavailable for this destination.';
+                    return;
+                }
+
+                this.isLocalCluster = data.is_local_cluster ?? false;
+                this.availablePaymentMethods = data.available_payment_methods || (this.isLocalCluster ? ['COD', 'GCash', 'Maya'] : ['GCash', 'Maya']);
+                this.shippingQuotesList = data.quotes || [];
+                this.shippingQuoteToken = data.shipping_quote_token || '';
+
+                if (!this.isLocalCluster && this.paymentMethod === 'COD') {
+                    this.paymentMethod = 'GCash';
+                }
+
+                if (data.quote) {
+                    this.shippingQuote = data.quote;
+                    this.selectedProviderId = data.quote.provider_id;
+                    this.currentShippingFee = Number(data.quote.shipping_fee) || 0;
+                } else if (this.shippingQuotesList.length > 0) {
+                    this.shippingQuote = this.shippingQuotesList[0];
+                    this.selectedProviderId = this.shippingQuotesList[0].provider_id;
+                    this.currentShippingFee = Number(this.shippingQuotesList[0].shipping_fee) || 0;
+                } else {
+                    this.currentShippingFee = 0;
+                    this.quotesError = 'No courier rates are currently available for this delivery area.';
+                }
+            } catch (err) {
+                console.error('Failed to retrieve shipping quote:', err);
+                this.quotesError = 'Network error fetching courier options. Please retry.';
+            } finally {
+                this.loadingQuotes = false;
+            }
+        },
+
+        handleRefInput() {
+            this.ocrExtracted = false;
+            if (this.paymentRef) {
+                const isValidFormat = this.validateRef();
+                if (isValidFormat) {
+                    // Debounce duplicate check to server (DB uniqueness only, never re-scans image)
+                    clearTimeout(this.refCheckTimer);
+                    this.refCheckTimer = setTimeout(() => {
+                        this.checkServerReference();
+                    }, 400);
+                }
+            } else {
+                this.refError = '';
+                this.isRefDuplicate = false;
+            }
+        },
+
+        checkServerReference() {
+            const val = (this.paymentRef || '').trim();
+            if (!val) return;
+            const csrfToken = document.querySelector('input[name=_token]')?.value || '';
+
+            fetch('/ai/payment-reference/check', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-CSRF-TOKEN': csrfToken
+                },
+                body: JSON.stringify({ reference: val, method: this.paymentMethod })
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (data.is_duplicate) {
+                    this.refError = data.message || '❌ Security Alert: This payment reference number has already been used in another order.';
+                    this.isRefDuplicate = true;
+                } else if (!data.is_valid && data.message) {
+                    this.refError = data.message;
+                    this.isRefDuplicate = false;
+                } else {
+                    this.isRefDuplicate = false;
+                    if (this.refError.includes('Security Alert') || this.refError.includes('already been used') || this.refError.includes('Invalid payment reference')) {
+                        this.refError = '';
+                    }
+                }
+            })
+            .catch(() => {});
+        },
+
+        isRefValid() {
+            const val = (this.paymentRef || '').trim();
+            if (!val || this.isRefDuplicate || this.refError) return false;
+            if (/^(\d)\1+$/.test(val)) return false;
+            const isGcash = this.paymentMethod === 'GCash';
+            if (isGcash) {
+                return /^\d{13}$/.test(val);
+            } else {
+                return /^\d{12}$/.test(val);
+            }
+        },
+
+        hasReceiptMismatch() {
+            if (!this.fileName || !this.aiVerificationResult) return false;
+            return this.aiVerificationResult.is_receipt === false 
+                || this.aiVerificationResult.status === 'REJECT' 
+                || (this.aiVerificationResult.status === 'REVIEW' && this.aiVerificationResult.ref_matched === false);
+        },
+
+        isReceiptVerified() {
+            if (!this.fileName || !this.aiVerificationResult) return false;
+            return this.aiVerificationResult.is_receipt === true 
+                && this.aiVerificationResult.status === 'PASS' 
+                && this.aiVerificationResult.ref_matched === true;
+        },
+
+        locationDropdownOpen: false,
+        activeTab: 'region',
+        regionsList: [],
+        provincesList: [],
+        citiesList: [],
+        barangaysList: [],
+        selectedRegion: null,
+        selectedProvince: null,
+        selectedCity: null,
+        selectedBarangay: null,
+        loadingGeoData: false,
+        locationSearch: '',
+        hasProvinces: true,
+
+        handleFileChange(e) {
+            const file = e.target.files && e.target.files[0];
+            if (file) {
+                if (file.size > 10 * 1024 * 1024) {
+                    this.screenshotError = 'File size exceeds 10MB limit.';
+                    e.target.value = '';
+                    this.removeFile();
+                    return;
+                }
+                this.screenshotError = '';
+                this.fileName = file.name;
+                if (file.type.startsWith('image/')) {
+                    this.filePreview = URL.createObjectURL(file);
+                } else {
+                    this.filePreview = '';
+                }
+                // Scan exactly once per uploaded file via authoritative Gemini Vision
+                this.runAiReceiptVerification();
+            }
+        },
+
+        runAiReceiptVerification() {
+            const fileInput = document.getElementById('paymentScreenshotInput');
+            const file = fileInput && fileInput.files && fileInput.files[0];
+            if (!file) return;
+
+            // Increment scan identity to guard against race conditions and stale responses
+            const currentScanId = ++this.scanId;
+
+            const csrfToken = document.querySelector('input[name=_token]')?.value || '';
+            const formData = new FormData();
+            formData.append('receipt', file);
+            formData.append('reference', (this.paymentRef || '').trim());
+            formData.append('method', this.paymentMethod);
+            formData.append('amount', '{{ (float)($grandTotal ?? 0) }}');
+
+            this.aiChecking = true;
+            this.aiVerificationResult = null;
+
+            // Bounded failure path: 25-second timeout via AbortController
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 25000);
+
+            fetch('/ai/receipt/verify', {
+                method: 'POST',
+                headers: {
+                    'X-CSRF-TOKEN': csrfToken
+                },
+                body: formData,
+                signal: controller.signal
+            })
+            .then(res => {
+                clearTimeout(timeoutId);
+                if (!res.ok) {
+                    throw new Error(`Server returned HTTP ${res.status}`);
+                }
+                return res.json();
+            })
+            .then(data => {
+                clearTimeout(timeoutId);
+                // Stale response guard: Ignore if user selected a different file
+                if (currentScanId !== this.scanId) {
+                    return;
+                }
+
+                this.aiVerificationResult = data;
+                this.fileScanned = true;
+
+                if (data.detected_ref) {
+                    const cleanDetected = data.detected_ref.replace(/\D/g, '');
+                    const isGcash = this.paymentMethod === 'GCash';
+                    const targetLen = isGcash ? 13 : 12;
+
+                    if (cleanDetected.length === targetLen || cleanDetected.length >= 10) {
+                        this.paymentRef = cleanDetected;
+                        this.ocrExtracted = true;
+                        this.validateRef();
+                        // Only checks DB uniqueness, NEVER re-scans the image
+                        this.checkServerReference();
+                    }
+                }
+                if (data.is_receipt === false) {
+                    this.screenshotError = data.message || 'Attached file is not a valid receipt.';
+                } else {
+                    this.screenshotError = '';
+                }
+            })
+            .catch(err => {
+                clearTimeout(timeoutId);
+                if (currentScanId !== this.scanId) {
+                    return;
+                }
+
+                // Clean bounded failure path: fallback to manual seller review so checkout is never stuck
+                this.fileScanned = true;
+                this.aiVerificationResult = {
+                    status: 'REVIEW',
+                    is_receipt: true,
+                    ref_matched: true,
+                    message: 'Receipt attached. Seller will manually verify payment details during order fulfillment.'
+                };
+                this.screenshotError = '';
+            })
+            .finally(() => {
+                if (currentScanId === this.scanId) {
+                    this.aiChecking = false;
+                }
+            });
+        },
+
+        removeFile() {
+            this.scanId++;
+            this.fileScanned = false;
+            const input = document.getElementById('paymentScreenshotInput');
+            if (input) input.value = '';
+            this.fileName = '';
+            this.filePreview = '';
+            this.screenshotError = '';
+            this.aiVerificationResult = null;
+            this.aiChecking = false;
+            this.paymentRef = '';
+            this.ocrExtracted = false;
+            this.refError = '';
+            this.isRefDuplicate = false;
+        },
+
+        selectAddress(addr) {
+            this.address = addr;
+            this.showAddressModal = false;
+        },
+        openAddAddress() {
+            this.editForm = {
+                id: null,
+                recipientName: "{{ addslashes(auth()->user()->name ?? '') }}",
+                phone: "{{ addslashes(auth()->user()->mobileNumber ?? '') }}",
+                houseNo: '',
+                street: '',
+                barangay: '',
+                city: '',
+                province: '',
+                postalCode: '',
+                latitude: null,
+                longitude: null
+            };
+            this.selectedRegion = null;
+            this.selectedProvince = null;
+            this.selectedCity = null;
+            this.selectedBarangay = null;
+            this.activeTab = 'region';
+            this.locationSearch = '';
+            this.addressError = '';
+            this.mapSearchQuery = '';
+            this.detectedLocationName = '';
+            this.showEditAddressModal = true;
+            this.initAddressMap(14.2952, 121.4647);
+        },
+
+        openEditAddress(addr = null) {
+            const target = addr || this.address || {};
+            this.editForm = {
+                id: target.id || null,
+                recipientName: target.recipientName || "{{ addslashes(auth()->user()->name ?? '') }}",
+                phone: target.phone || "{{ addslashes(auth()->user()->mobileNumber ?? '') }}",
+                houseNo: target.houseNo || '',
+                street: target.street || '',
+                barangay: target.barangay || '',
+                city: target.city || '',
+                province: target.province || '',
+                postalCode: target.postalCode || '',
+                latitude: target.latitude || null,
+                longitude: target.longitude || null
+            };
+
+            this.selectedRegion = target.province || target.city ? { name: target.province || 'Default Region' } : null;
+            this.selectedProvince = target.province ? { name: target.province } : null;
+            this.selectedCity = target.city ? { name: target.city } : null;
+            this.selectedBarangay = target.barangay ? { name: target.barangay } : null;
+            this.activeTab = 'region';
+            this.locationSearch = '';
+            this.addressError = '';
+            this.mapSearchQuery = '';
+            this.detectedLocationName = '';
+            this.showEditAddressModal = true;
+
+            const lat = parseFloat(target.latitude) || 14.2952;
+            const lng = parseFloat(target.longitude) || 121.4647;
+            this.initAddressMap(lat, lng);
+        },
+
+        initAddressMap(lat = 14.2952, lng = 121.4647) {
+            this.$nextTick(() => {
+                if (!this.$refs.addressMapContainer) return;
+
+                if (this.map) {
+                    this.map.setView([lat, lng], 15);
+                    if (this.marker) {
+                        this.marker.setLatLng([lat, lng]);
+                    }
+                    setTimeout(() => {
+                        if (this.map) this.map.invalidateSize();
+                    }, 300);
+                    return;
+                }
+
+                if (typeof L === 'undefined') {
+                    console.warn('Leaflet library is still loading...');
+                    return;
+                }
+
+                this.map = L.map(this.$refs.addressMapContainer, {
+                    attributionControl: false
+                }).setView([lat, lng], 15);
+
+                L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                    maxZoom: 19
+                }).addTo(this.map);
+
+                const customPinIcon = L.divIcon({
+                    className: 'lumbarong-pin-icon',
+                    html: `
+                        <div style="position:relative;width:32px;height:32px;display:flex;align-items:center;justify-content:center;">
+                            <div style="width:28px;height:28px;background:#1E1915;border:2.5px solid #DFC97A;border-radius:50% 50% 50% 0;transform:rotate(-45deg);display:flex;align-items:center;justify-content:center;box-shadow:0 4px 10px rgba(0,0,0,0.35);">
+                                <span style="transform:rotate(45deg);color:#DFC97A;font-size:11px;font-weight:900;">✦</span>
+                            </div>
+                            <div style="position:absolute;bottom:-6px;width:10px;height:4px;background:rgba(0,0,0,0.25);border-radius:50%;filter:blur(1px);"></div>
+                        </div>
+                    `,
+                    iconSize: [32, 32],
+                    iconAnchor: [16, 32],
+                    popupAnchor: [0, -32]
+                });
+
+                this.marker = L.marker([lat, lng], {
+                    draggable: true,
+                    icon: customPinIcon
+                }).addTo(this.map);
+
+                this.map.on('click', (e) => {
+                    this.updatePinLocation(e.latlng.lat, e.latlng.lng);
+                });
+
+                this.marker.on('dragend', (e) => {
+                    const pos = e.target.getLatLng();
+                    this.updatePinLocation(pos.lat, pos.lng);
+                });
+
+                setTimeout(() => {
+                    if (this.map) this.map.invalidateSize();
+                }, 350);
+            });
+        },
+
+        updatePinLocation(lat, lng, doReverseGeocode = true) {
+            this.editForm.latitude = lat;
+            this.editForm.longitude = lng;
+            if (this.marker) {
+                this.marker.setLatLng([lat, lng]);
+            }
+            if (this.map) {
+                this.map.panTo([lat, lng]);
+            }
+            if (doReverseGeocode) {
+                this.reverseGeocode(lat, lng);
+            }
+        },
+
+        async locateUserGps() {
+            if (!navigator.geolocation) {
+                alert('Geolocation is not supported by your browser.');
+                return;
+            }
+            this.isLocatingGps = true;
+            navigator.geolocation.getCurrentPosition(
+                (pos) => {
+                    this.isLocatingGps = false;
+                    const lat = pos.coords.latitude;
+                    const lng = pos.coords.longitude;
+                    this.updatePinLocation(lat, lng);
+                    if (this.map) {
+                        this.map.setView([lat, lng], 16);
+                    }
+                },
+                (err) => {
+                    this.isLocatingGps = false;
+                    alert('Unable to retrieve your location. Please check browser GPS permissions.');
+                },
+                { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+            );
+        },
+
+        async searchMapLocation() {
+            if (!this.mapSearchQuery.trim()) return;
+            this.pinSearching = true;
+            try {
+                const query = encodeURIComponent(this.mapSearchQuery.trim() + ', Philippines');
+                const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&q=${query}&limit=1`);
+                const data = await res.json();
+                if (data && data.length > 0) {
+                    const loc = data[0];
+                    const lat = parseFloat(loc.lat);
+                    const lng = parseFloat(loc.lon);
+                    this.updatePinLocation(lat, lng);
+                    if (this.map) {
+                        this.map.setView([lat, lng], 16);
+                    }
+                } else {
+                    alert('Location not found. Please try a different landmark or street.');
+                }
+            } catch(e) {
+                console.error(e);
+            }
+            this.pinSearching = false;
+        },
+
+        async reverseGeocode(lat, lon) {
+            try {
+                const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lon}&addressdetails=1&accept-language=en-US`);
+                const data = await res.json();
+                if (data) {
+                    this.detectedLocationName = data.display_name || '';
+                    if (data.address) {
+                        await this.autoFillFromGeocode(data.address);
+                    }
+                }
+            } catch(e) {
+                console.error(e);
+            }
+        },
+
+        async autoFillFromGeocode(addr) {
+            if (!addr) return;
+            const rawProvince = addr.province || (addr.state && addr.state.toLowerCase() !== (addr.region || '').toLowerCase() ? addr.state : '') || addr.state_district || addr.county || '';
+            const rawRegion = addr.region || addr.state || '';
+            const rawCity = addr.city || addr.town || addr.municipality || addr.city_district || addr.suburb || '';
+            const rawBarangay = addr.quarter || addr.village || addr.suburb || addr.neighbourhood || addr.residential || '';
+            const rawStreet = [addr.house_number, addr.road || addr.pedestrian || addr.highway].filter(Boolean).join(' ');
+            const rawPostal = addr.postcode || '';
+
+            if (rawStreet && !this.editForm.houseNo) {
+                this.editForm.houseNo = rawStreet;
+            }
+            if (rawPostal && /^\d{4}$/.test(rawPostal)) {
+                this.editForm.postalCode = rawPostal;
+            }
+            if (rawRegion) this.editForm.region = rawRegion;
+            if (rawProvince) this.editForm.province = rawProvince;
+            if (rawCity) this.editForm.city = rawCity;
+            if (rawBarangay) this.editForm.barangay = rawBarangay;
+        },
+
+        async toggleLocationDropdown() {
+            this.locationDropdownOpen = !this.locationDropdownOpen;
+            if (this.locationDropdownOpen && this.regionsList.length === 0) {
+                await this.loadRegions();
+            }
+        },
+
+        async loadRegions() {
+            this.loadingGeoData = true;
+            try {
+                const res = await fetch('https://psgc.gitlab.io/api/regions/');
+                if (res.ok) {
+                    this.regionsList = await res.json();
+                }
+            } catch(e) {
+                console.error("Failed to load regions", e);
+            }
+            this.loadingGeoData = false;
+        },
+
+        async selectRegion(region) {
+            this.selectedRegion = region;
+            this.editForm.region = region.name;
+
+            this.selectedProvince = null;
+            this.editForm.province = '';
+            this.selectedCity = null;
+            this.editForm.city = '';
+            this.selectedBarangay = null;
+            this.editForm.barangay = '';
+            this.locationSearch = '';
+
+            if (region.code === '130000000') {
+                this.hasProvinces = false;
+                this.provincesList = [];
+                this.editForm.province = 'Metro Manila';
+                this.selectedProvince = { code: '130000000', name: 'Metro Manila' };
+                this.activeTab = 'city';
+                await this.loadNCRCities();
+            } else {
+                this.hasProvinces = true;
+                this.activeTab = 'province';
+                await this.loadProvinces(region.code);
+            }
+        },
+
+        async loadNCRCities() {
+            this.loadingGeoData = true;
+            try {
+                const res = await fetch('https://psgc.gitlab.io/api/regions/130000000/cities-municipalities/');
+                if (res.ok) {
+                    this.citiesList = await res.json();
+                }
+            } catch(e) {
+                console.error("Failed to load NCR cities", e);
+            }
+            this.loadingGeoData = false;
+        },
+
+        async loadProvinces(regionCode) {
+            this.loadingGeoData = true;
+            try {
+                const res = await fetch(`https://psgc.gitlab.io/api/regions/${regionCode}/provinces/`);
+                if (res.ok) {
+                    this.provincesList = await res.json();
+                }
+            } catch(e) {
+                console.error("Failed to load provinces", e);
+            }
+            this.loadingGeoData = false;
+        },
+
+        async selectProvince(province) {
+            this.selectedProvince = province;
+            this.editForm.province = province.name;
+
+            this.selectedCity = null;
+            this.editForm.city = '';
+            this.selectedBarangay = null;
+            this.editForm.barangay = '';
+            this.locationSearch = '';
+
+            this.activeTab = 'city';
+            await this.loadCities(province.code);
+        },
+
+        async loadCities(provinceCode) {
+            this.loadingGeoData = true;
+            try {
+                const res = await fetch(`https://psgc.gitlab.io/api/provinces/${provinceCode}/cities-municipalities/`);
+                if (res.ok) {
+                    this.citiesList = await res.json();
+                }
+            } catch(e) {
+                console.error("Failed to load cities", e);
+            }
+            this.loadingGeoData = false;
+        },
+
+        async selectCity(city) {
+            this.selectedCity = city;
+            this.editForm.city = city.name;
+
+            this.selectedBarangay = null;
+            this.editForm.barangay = '';
+            this.locationSearch = '';
+
+            const postal = this.autoPostalCode(city.name, this.editForm.province);
+            if (postal) {
+                this.editForm.postalCode = postal;
+            }
+
+            if (this.map) {
+                this.mapSearchQuery = `${city.name}, ${this.editForm.province || ''}, Philippines`;
+                this.searchMapLocation();
+            }
+
+            this.activeTab = 'barangay';
+            await this.loadBarangays(city.code);
+        },
+
+        async loadBarangays(cityCode) {
+            this.loadingGeoData = true;
+            try {
+                const res = await fetch(`https://psgc.gitlab.io/api/cities-municipalities/${cityCode}/barangays/`);
+                if (res.ok) {
+                    this.barangaysList = await res.json();
+                }
+            } catch(e) {
+                console.error("Failed to load barangays", e);
+            }
+            this.loadingGeoData = false;
+        },
+
+        selectBarangay(barangay) {
+            this.selectedBarangay = barangay;
+            this.editForm.barangay = barangay.name;
+            this.locationDropdownOpen = false;
+            this.locationSearch = '';
+
+            const postal = this.autoPostalCode(this.editForm.city, this.editForm.province);
+            if (postal) {
+                this.editForm.postalCode = postal;
+            }
+
+            if (this.map) {
+                this.mapSearchQuery = `${barangay.name}, ${this.editForm.city}, ${this.editForm.province || ''}, Philippines`;
+                this.searchMapLocation();
+            }
+        },
+
+        autoPostalCode(cityName, provinceName) {
+            if (!cityName) return '';
+            const c = cityName.toLowerCase().trim();
+            const p = (provinceName || '').toLowerCase().trim();
+
+            const postalMap = {
+                // Laguna
+                'lumban': '4014',
+                'santa cruz': p.includes('laguna') ? '4009' : (p.includes('davao') ? '8001' : (p.includes('zambales') ? '2213' : (p.includes('marinduque') ? '4901' : (p.includes('ilocos') ? '2710' : '1003')))),
+                'sta. cruz': p.includes('laguna') ? '4009' : '1003',
+                'calamba': '4027',
+                'los baños': '4030',
+                'los banos': '4030',
+                'biñan': '4024',
+                'binan': '4024',
+                'san pedro': '4023',
+                'santa rosa': '4026',
+                'sta. rosa': '4026',
+                'san pablo': '4000',
+                'pagsanjan': '4008',
+                'cavinti': '4013',
+                'kalayaan': '4015',
+                'paete': '4016',
+                'pakil': '4017',
+                'pangil': '4018',
+                'siniloan': '4019',
+                'famy': '4020',
+                'mabitac': '4021',
+                'santa maria': p.includes('laguna') ? '4022' : (p.includes('bulacan') ? '3022' : (p.includes('pangasinan') ? '2440' : (p.includes('ilocos') ? '2705' : '4022'))),
+                'sta. maria': p.includes('laguna') ? '4022' : '3022',
+                'cabuyao': '4025',
+                'bay': '4033',
+                'alaminos': p.includes('laguna') ? '4001' : '2404',
+                'calauan': '4012',
+                'victoria': p.includes('laguna') ? '4011' : (p.includes('tarlac') ? '2313' : (p.includes('oriental mindoro') ? '5205' : '4011')),
+                'pila': '4010',
+                'magdalena': '4007',
+                'majayjay': '4005',
+                'liliw': '4004',
+                'nagcarlan': '4002',
+                'rizal': p.includes('laguna') ? '4003' : (p.includes('kalinga') ? '3808' : (p.includes('nueva ecija') ? '3127' : (p.includes('palawan') ? '5300' : '4003'))),
+                'luisiana': '4032',
+
+                // Batangas
+                'alitagtag': '4205',
+                'balayan': '4213',
+                'balete': p.includes('batangas') ? '4219' : '5614',
+                'batangas city': '4200',
+                'city of batangas': '4200',
+                'bauan': '4201',
+                'calaca': '4212',
+                'calatagan': '4215',
+                'cuenca': '4222',
+                'ibaan': '4230',
+                'laurel': '4221',
+                'lemery': '4209',
+                'lian': '4216',
+                'lipa': '4217',
+                'lobo': '4229',
+                'mabini': p.includes('batangas') ? '4202' : (p.includes('davao') ? '8807' : (p.includes('pangasinan') ? '2409' : '4202')),
+                'malvar': '4233',
+                'mataasnakahoy': '4223',
+                'mataas na kahoy': '4223',
+                'nasugbu': '4231',
+                'padre garcia': '4224',
+                'rosario': p.includes('batangas') ? '4225' : (p.includes('cavite') ? '4106' : (p.includes('la union') ? '2506' : '4225')),
+                'san jose': p.includes('batangas') ? '4227' : (p.includes('nueva ecija') ? '3121' : (p.includes('occidental mindoro') ? '5100' : (p.includes('antique') ? '5700' : '4227'))),
+                'san juan': p.includes('batangas') ? '4226' : (p.includes('la union') ? '2514' : (p.includes('ilocos') ? '2727' : '1500')),
+                'san luis': p.includes('batangas') ? '4210' : (p.includes('pampanga') ? '2014' : (p.includes('aurora') ? '3201' : '4210')),
+                'san nicolas': p.includes('batangas') ? '4207' : (p.includes('pangasinan') ? '2447' : (p.includes('ilocos') ? '2901' : '4207')),
+                'san pascual': '4204',
+                'santa teresita': p.includes('batangas') ? '4206' : '3512',
+                'sta. teresita': '4206',
+                'santo tomas': p.includes('batangas') ? '4234' : (p.includes('pampanga') ? '2020' : (p.includes('pangasinan') ? '2426' : (p.includes('davao') ? '8112' : '4234'))),
+                'sto. tomas': '4234',
+                'taal': '4208',
+                'talisay': p.includes('batangas') ? '4220' : (p.includes('cebu') ? '6045' : (p.includes('negros') ? '6115' : '4220')),
+                'tanauan': p.includes('batangas') ? '4232' : '6502',
+                'taysan': '4228',
+                'tingloy': '4203',
+                'tuy': '4214',
+
+                // Cavite
+                'alfonso': '4120',
+                'amadeo': '4119',
+                'bacoor': '4102',
+                'carmona': '4116',
+                'cavite city': '4100',
+                'dasmariñas': '4114',
+                'dasmarinas': '4114',
+                'general emilio aguinaldo': '4124',
+                'bailen': '4124',
+                'general mariano alvarez': '4117',
+                'gma': '4117',
+                'general trias': '4107',
+                'gen. trias': '4107',
+                'imus': '4103',
+                'indang': '4122',
+                'kawit': '4104',
+                'magallanes': p.includes('cavite') ? '4113' : (p.includes('sorsogon') ? '4705' : '4113'),
+                'maragondon': '4112',
+                'mendez': '4121',
+                'naic': '4110',
+                'noveleta': '4105',
+                'silang': '4118',
+                'tagaytay': '4120',
+                'tanza': '4108',
+                'ternate': '4111',
+                'trece martires': '4109',
+
+                // Rizal
+                'angono': '1930',
+                'antipolo': '1870',
+                'baras': '1970',
+                'binangonan': '1940',
+                'cainta': '1900',
+                'cardona': '1950',
+                'jalajala': '1990',
+                'morong': p.includes('rizal') ? '1960' : '2108',
+                'pililla': '1910',
+                'rodriguez': '1860',
+                'montalban': '1860',
+                'san mateo': p.includes('rizal') ? '1850' : '3318',
+                'tanay': '1980',
+                'taytay': p.includes('rizal') ? '1920' : '5312',
+                'teresa': '1960',
+
+                // Quezon
+                'lucena': '4301',
+                'tayabas': '4327',
+                'candelaria': p.includes('quezon') ? '4323' : '2212',
+                'dolores': p.includes('quezon') ? '4326' : '3801',
+                'lucban': '4328',
+                'pagbilao': '4302',
+                'sariaya': '4322',
+                'tiaong': '4325',
+                'gumaca': '4307',
+                'infanta': p.includes('quezon') ? '4336' : '2412',
+                'real': '4335',
+
+                // Metro Manila & Key PH Cities
+                'city of manila': '1000',
+                'manila': '1000',
+                'quezon city': '1100',
+                'makati': '1200',
+                'pasig': '1600',
+                'taguig': '1630',
+                'mandaluyong': '1550',
+                'san juan': '1500',
+                'pasay': '1300',
+                'parañaque': '1700',
+                'paranaque': '1700',
+                'las piñas': '1740',
+                'las pinas': '1740',
+                'muntinlupa': '1770',
+                'marikina': '1800',
+                'valenzuela': '1440',
+                'malabon': '1470',
+                'navotas': '1485',
+                'caloocan': '1400',
+                'pateros': '1620',
+                'cebu city': '6000',
+                'cebu': '6000',
+                'mandaue': '6014',
+                'lapu-lapu': '6015',
+                'lapu lapu': '6015',
+                'davao city': '8000',
+                'davao': '8000',
+                'baguio': '2600',
+                'iloilo city': '5000',
+                'iloilo': '5000',
+                'bacolod': '6100',
+                'cagayan de oro': '9000',
+                'cdo': '9000',
+                'zamboanga city': '7000',
+                'zamboanga': '7000',
+                'general santos': '9500',
+                'gensan': '9500',
+                'angeles': '2009',
+                'san fernando': p.includes('pampanga') ? '2000' : (p.includes('la union') ? '2500' : (p.includes('cebu') ? '6018' : '2000')),
+                'olongapo': '2200',
+                'subic': '2209',
+                'tarlac city': '2300',
+                'tarlac': '2300',
+                'cabanatuan': '3100',
+                'laoag': '2900',
+                'dagupan': '2400',
+                'legazpi': '4500',
+                'naga': p.includes('camarines') ? '4400' : (p.includes('cebu') ? '6037' : '4400'),
+                'puerto princesa': '5300',
+                'tagbilaran': '6300',
+                'dumaguete': '6200',
+                'butuan': '8500',
+                'cotabato city': '9400',
+                'koronadal': '9506'
+            };
+
+            for (const key in postalMap) {
+                if (c === key || c.includes(key) || key.includes(c)) {
+                    return postalMap[key];
+                }
+            }
+            return '';
+        },
+
+        filteredGeoList(list) {
+            if (!list) return [];
+            if (!this.locationSearch) return list;
+            const q = this.locationSearch.toLowerCase();
+            return list.filter(item =>
+                (item.name && item.name.toLowerCase().includes(q)) ||
+                (item.regionName && item.regionName.toLowerCase().includes(q))
+            );
+        },
+
+        getCurrentTabList() {
+            if (this.activeTab === 'region') return this.regionsList;
+            if (this.activeTab === 'province') return this.provincesList;
+            if (this.activeTab === 'city') return this.citiesList;
+            if (this.activeTab === 'barangay') return this.barangaysList;
+            return [];
+        },
+
+        getLocationSummary() {
+            if (this.selectedRegion || this.selectedProvince || this.selectedCity || this.selectedBarangay) {
+                return [
+                    this.selectedRegion?.name,
+                    this.selectedProvince?.name,
+                    this.selectedCity?.name,
+                    this.selectedBarangay?.name
+                ].filter(Boolean).join(', ');
+            }
+            if (this.editForm.city || this.editForm.province) {
+                return [this.editForm.province, this.editForm.city, this.editForm.barangay].filter(Boolean).join(', ');
+            }
+            return '';
+        },
+        async saveEditAddress() {
+            this.addressError = '';
+
+            const name = (this.editForm.recipientName || '').trim();
+            const phone = (this.editForm.phone || '').trim();
+            const houseNo = (this.editForm.houseNo || '').trim();
+            const city = (this.editForm.city || '').trim();
+            const province = (this.editForm.province || '').trim();
+            const postalCode = (this.editForm.postalCode || '').trim();
+
+            if (!name || !phone || !houseNo || !city || !province) {
+                this.addressError = 'Please fill in all required fields (*).';
+                return;
+            }
+
+            if (/[0-9]/.test(name)) {
+                this.addressError = 'Recipient full name cannot contain numbers.';
+                return;
+            }
+
+            if (!/^[a-zA-Z\s\.\,\'\-]+$/.test(name)) {
+                this.addressError = 'Recipient full name can only contain letters, spaces, hyphens, and periods.';
+                return;
+            }
+
+            if (!/^(09|\+639)\d{9}$/.test(phone)) {
+                this.addressError = 'Phone number must be a valid 11-digit mobile number starting with 09 (e.g. 09123456789).';
+                return;
+            }
+
+            if (postalCode && !/^\d{4}$/.test(postalCode)) {
+                this.addressError = 'Postal code must contain exactly 4 numeric digits (e.g. 4103).';
+                return;
+            }
+
+            this.savingAddress = true;
+            try {
+                const isUpdate = !!this.editForm.id;
+                const url = isUpdate ? `/api/addresses/${this.editForm.id}` : '/api/addresses';
+                const method = isUpdate ? 'PUT' : 'POST';
+                
+                const res = await fetch(url, {
+                    method: method,
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'Accept': 'application/json',
+                        'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.content || ''
+                    },
+                    body: JSON.stringify({
+                        ...this.editForm,
+                        recipientName: name,
+                        phone: phone,
+                        houseNo: houseNo,
+                        city: city,
+                        province: province,
+                        postalCode: postalCode
+                    })
+                });
+
+                if (!res.ok) {
+                    const errData = await res.json().catch(() => ({}));
+                    let msg = errData.message || 'Failed to save address.';
+                    if (errData.errors) {
+                        msg = Object.values(errData.errors).flat().join(' ');
+                    }
+                    throw new Error(msg);
+                }
+
+                const saved = await res.json();
+                this.address = saved;
+                if (isUpdate) {
+                    const idx = this.addresses.findIndex(a => a.id === saved.id);
+                    if (idx !== -1) {
+                        this.addresses[idx] = saved;
+                    } else {
+                        this.addresses.unshift(saved);
+                    }
+                } else {
+                    this.addresses.unshift(saved);
+                }
+                this.showEditAddressModal = false;
+            } catch (e) {
+                this.addressError = e.message || 'An error occurred while saving address.';
+            } finally {
+                this.savingAddress = false;
+            }
+        },
+        validateRef() {
+            const val = (this.paymentRef || '').trim();
+            const isGcash = this.paymentMethod === 'GCash';
+            const requiredDigits = isGcash ? 13 : 12;
+
+            if (!val) {
+                this.refError = isGcash 
+                    ? 'Reference number must be exactly 13 digits.' 
+                    : 'Reference number must be exactly 12 digits.';
+                return false;
+            }
+
+            if (/^(\d)\1+$/.test(val)) {
+                this.refError = 'Invalid reference number. Repeated digit sequences are not allowed.';
+                return false;
+            }
+
+            if (!/^\d+$/.test(val) || val.length !== requiredDigits) {
+                this.refError = `Reference number must be exactly ${requiredDigits} digits.`;
+                return false;
+            }
+
+            this.refError = '';
+            return true;
+        },
+        validateStep1() {
+            this.addressStepError = '';
+            const addr = this.address || {};
+            if (!addr.recipientName || !addr.city || !addr.province) {
+                this.addressStepError = !addr.recipientName
+                    ? 'Please add a delivery address with a recipient name before proceeding.'
+                    : 'Your saved address is incomplete. Please add a full delivery address.';
+                // scroll into address section
+                document.querySelector('[data-address-section]')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                return;
+            }
+
+            if (!this.shippingQuoteToken || !this.shippingQuote) {
+                this.addressStepError = 'A valid shipping calculation is required before proceeding. Please ensure your delivery address is complete.';
+                return;
+            }
+
+            // Show the Shop Policy Notice Modal before proceeding to payment
+            this.showPolicyModal = true;
+        },
+        proceedToPaymentStep() {
+            if (!this.policyAccepted) {
+                return;
+            }
+            this.showPolicyModal = false;
+            this.step = 2;
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+        },
+        requestPlaceOrder() {
+            if (this.isPlacingOrder) return;
+            
+            if (this.paymentMethod !== 'COD') {
+                const screenshotInput = document.getElementById('paymentScreenshotInput');
+                if (!this.fileName || !screenshotInput || !screenshotInput.files || screenshotInput.files.length === 0) {
+                    this.screenshotError = 'Payment receipt screenshot is required for online payments.';
+                    document.getElementById('paymentScreenshotInput')?.click();
+                    return;
+                }
+                if (this.aiChecking) {
+                    this.screenshotError = 'Please wait while receipt scanning is in progress.';
+                    return;
+                }
+                if (this.aiVerificationResult && this.aiVerificationResult.is_receipt === false) {
+                    this.screenshotError = this.aiVerificationResult.message || 'Attached file is not a valid receipt.';
+                    return;
+                }
+                if (!this.paymentRef || !this.validateRef()) {
+                    this.screenshotError = this.refError || `Could not detect a valid ${this.paymentMethod} reference number from your receipt. Please attach a clearer screenshot.`;
+                    return;
+                }
+                if (this.isRefDuplicate) {
+                    this.refError = '❌ Security Alert: This payment reference number has already been used in another order.';
+                    return;
+                }
+            }
+            this.screenshotError = '';
+            this.showConfirmModal = true;
+        },
+        confirmPlaceOrder() {
+            if (this.isPlacingOrder) return;
+            if (this.paymentMethod !== 'COD') {
+                if (!this.fileName) {
+                    this.showConfirmModal = false;
+                    this.screenshotError = 'Payment receipt screenshot is required for online payments.';
+                    return;
+                }
+                if (this.aiChecking) {
+                    this.showConfirmModal = false;
+                    this.screenshotError = 'Please wait while receipt scanning is in progress.';
+                    return;
+                }
+                if (this.aiVerificationResult && this.aiVerificationResult.is_receipt === false) {
+                    this.showConfirmModal = false;
+                    this.screenshotError = this.aiVerificationResult.message || 'Attached file is not a valid receipt.';
+                    return;
+                }
+                if (!this.paymentRef || !this.validateRef() || this.isRefDuplicate) {
+                    this.showConfirmModal = false;
+                    return;
+                }
+            }
+            this.isPlacingOrder = true;
+            this.showConfirmModal = false;
+            document.getElementById('checkout-form')?.submit();
+        }
+    };
+}
+</script>
+@endsection
+

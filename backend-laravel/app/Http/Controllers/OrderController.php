@@ -1,0 +1,1226 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Order;
+use App\Models\OrderItem;
+use App\Models\Product;
+use App\Models\Address;
+use App\Models\User;
+use App\Models\SystemSetting;
+use App\Models\Notification;
+use App\Models\OrderStatusHistory;
+use App\Models\PaymentTransaction;
+use App\Models\ShippingProvider;
+use App\Models\OrderShipping;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Validator;
+use Illuminate\Support\Str;
+
+class OrderController extends Controller
+{
+    /**
+     * Helper to send notifications.
+     */
+    private function sendNotification(mixed $userId, string $title, string $message, string $type = 'system', ?string $link = null, string $role = 'customer')
+    {
+        try {
+            Notification::create([
+                'userId' => $userId,
+                'title' => $title,
+                'message' => $message,
+                'type' => $type,
+                'link' => $link,
+                'targetRole' => $role,
+                'isRead' => false
+            ]);
+        } catch (\Exception $e) {
+            Log::error('Notification error: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Get orders for the authenticated customer.
+     */
+    public function getMyOrders(Request $request)
+    {
+        $orders = Order::where('customerId', $request->user()->id)
+            ->with(['seller:id,name,email,profilePhoto', 'items.product', 'statusHistories', 'shipping'])
+            ->orderBy('createdAt', 'desc')
+            ->get();
+
+        return response()->json($orders);
+    }
+
+    /**
+     * Get orders for the authenticated seller.
+     */
+    public function getSellerOrders(Request $request)
+    {
+        $sellerId = ($request->user()->role === 'admin' && $request->has('sellerId')) 
+            ? $request->sellerId 
+            : $request->user()->id;
+
+        $orders = Order::where('sellerId', $sellerId)
+            ->with(['customer:id,name,email,profilePhoto', 'items.product', 'statusHistories', 'shipping'])
+            ->orderBy('createdAt', 'desc')
+            ->get();
+
+        return response()->json($orders);
+    }
+
+    /**
+     * Create a new order.
+     */
+    public function createOrder(Request $request)
+    {
+        // Maintenance Mode Guard
+        $maintenance = SystemSetting::where('key', 'maintenanceMode')->first();
+        if ($maintenance && ($maintenance->value === 'true' || $maintenance->value === true) && $request->user()->role !== 'admin') {
+            return response()->json([
+                'message' => "Transactions are temporarily paused for maintenance. Please try again later.",
+                'maintenanceMode' => true 
+            ], 403);
+        }
+
+        $validator = Validator::make($request->all(), [
+            'items' => 'required|array',
+            'paymentMethod' => 'required|string|in:GCash,Maya',
+            'addressId' => 'nullable|string',
+            'shippingAddress' => 'nullable|array',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['message' => 'Validation error', 'errors' => $validator->errors()], 400);
+        }
+
+        try {
+            return DB::transaction(function () use ($request) {
+                $items = $request->items;
+                $customerId = $request->user()->id;
+                $shippingAddress = $request->shippingAddress;
+
+                if ($request->has('addressId')) {
+                    $addressRecord = Address::where('id', $request->addressId)
+                        ->where('userId', $customerId)
+                        ->first();
+                    if ($addressRecord) {
+                        $shippingAddress = $addressRecord->toArray();
+                    }
+                }
+
+                if (!$shippingAddress) {
+                    throw new \Exception('Shipping address is required', 400);
+                }
+
+                $calculatedTotal = 0;
+                $sellerId = null;
+                $preparedItems = [];
+
+                foreach ($items as $item) {
+                    $productId = $item['productId'] ?? $item['id'];
+                    $product = Product::lockForUpdate()->find($productId);
+                    if (!$product) {
+                        throw new \Exception("Product not found: " . $productId, 404);
+                    }
+
+                    if ($product->stock < $item['quantity']) {
+                        throw new \Exception("Not enough stock for: " . $product->name, 400);
+                    }
+
+                    if ($sellerId && $sellerId !== $product->sellerId) {
+                        throw new \Exception("Orders can only contain products from one seller", 400);
+                    }
+
+                    $sellerId = $product->sellerId;
+                    $calculatedTotal += $product->price * $item['quantity'];
+
+                    $preparedItems[] = [
+                        'product' => $product,
+                        'productId' => $product->id,
+                        'quantity' => $item['quantity'],
+                        'price' => $product->price,
+                        'size' => $item['size'] ?? 'M',
+                        'variation' => $item['variation'] ?? 'Original',
+                    ];
+                }
+
+                $order = Order::create([
+                    'customerId' => $customerId,
+                    'sellerId' => $sellerId,
+                    'totalAmount' => $calculatedTotal,
+                    'shippingAddress' => $shippingAddress,
+                    'paymentMethod' => $request->paymentMethod,
+                    'paymentReference' => $request->paymentReference,
+                    'paymentProof' => $request->paymentProof,
+                    'status' => 'Pending',
+                    'visitorSessionId' => $request->header('x-visitor-session'),
+                ]);
+
+                // Record initial OrderStatusHistory
+                OrderStatusHistory::create([
+                    'orderId' => $order->id,
+                    'previousStatus' => null,
+                    'newStatus' => 'Pending',
+                    'updatedBy' => $customerId,
+                    'userRole' => 'customer',
+                    'notes' => 'Order placed by customer.',
+                ]);
+
+                foreach ($preparedItems as $pItem) {
+                    $pItem['product']->decrement('stock', $pItem['quantity']);
+
+                    OrderItem::create([
+                        'orderId' => $order->id,
+                        'productId' => $pItem['productId'],
+                        'quantity' => $pItem['quantity'],
+                        'price' => $pItem['price'],
+                        'size' => $pItem['size'],
+                        'variation' => $pItem['variation'],
+                    ]);
+
+                    // Stock notifications
+                    if ($pItem['product']->fresh()->stock <= 0) {
+                        $this->sendNotification($sellerId, '⚠️ Out of Stock', "\"{$pItem['product']->name}\" is now out of stock.", 'system', '/seller/products', 'seller');
+                    } elseif ($pItem['product']->fresh()->stock <= 5) {
+                        $this->sendNotification($sellerId, '🔔 Low Stock Alert', "\"{$pItem['product']->name}\" has only {$pItem['product']->stock} items left.", 'system', '/seller/products', 'seller');
+                    }
+                }
+
+                $this->sendNotification($customerId, 'Order placed', 'Your order has been placed successfully and is awaiting confirmation.', 'order', "/orders/{$order->id}", 'customer');
+                $this->sendNotification($sellerId, 'New order received', "A customer placed a new order (#LB-" . strtoupper(substr($order->id, -8)) . ") in your shop.", 'order', "/seller/orders?order_id={$order->id}", 'seller');
+
+                // Gmail Notifications
+                $customerUser = User::find($customerId);
+                $sellerUser   = User::find($sellerId);
+
+                if ($customerUser && $customerUser->email) {
+                    $cMail = new \App\Mail\OrderStatusUpdatedMail($customerUser->name, $order->id, 'Order Confirmed', 'Your order has been placed successfully.');
+                    \App\Services\EmailNotificationService::sendNotification($customerUser->email, $cMail, 'order_status_updated', $customerUser->id, 'Order', $order->id);
+                }
+
+                if ($sellerUser && $sellerUser->email) {
+                    $sMail = new \App\Mail\NewOrderSellerMail($sellerUser->name, $order->id, (float) $calculatedTotal, $customerUser?->name);
+                    \App\Services\EmailNotificationService::sendNotification($sellerUser->email, $sMail, 'new_order', $sellerUser->id, 'Order', $order->id);
+                }
+
+                return response()->json($order->load(['seller', 'items.product']), 201);
+            });
+        } catch (\Exception $e) {
+            return response()->json(['message' => $e->getMessage()], $e->getCode() ?: 500);
+        }
+    }
+
+    /**
+     * Update order status.
+     */
+    public function updateOrderStatus(Request $request, string $id)
+    {
+        $order = Order::find($id);
+        if (!$order) return response()->json(['message' => 'Order not found'], 404);
+
+        $targetStatus = trim($request->status ?? '') ?: $order->status;
+        $normalizedTarget = strtolower($targetStatus);
+
+        if ($normalizedTarget === 'cancelled') {
+            return $this->cancelOrder($request, $id);
+        }
+
+        $user = $request->user();
+        // Permissions
+        if ($user->role === 'customer') {
+            if ($order->customerId !== $user->id) return response()->json(['message' => 'Unauthorized'], 403);
+            if (!in_array($normalizedTarget, ['received by buyer', 'completed'], true)) {
+                return response()->json(['message' => 'Customers can only confirm receipt.'], 403);
+            }
+        } elseif ($user->role === 'seller') {
+            if ($order->sellerId !== $user->id && $user->role !== 'admin') return response()->json(['message' => 'Unauthorized'], 403);
+        }
+
+        $currentStatus = $order->status;
+        $normalizedCurrent = strtolower($currentStatus);
+
+        // Edit locking for shipping details
+        if (in_array($normalizedCurrent, ['in transit', 'in_transit', 'delivered', 'completed', 'cancelled'], true)) {
+            $courier = trim($request->courierName ?? '');
+            $trackingNum = trim($request->trackingNumber ?? '');
+            $trackingLink = trim($request->trackingLink ?? '');
+            if (($courier && $courier !== $order->courierName) || ($trackingNum && $trackingNum !== $order->trackingNumber) || ($trackingLink && $trackingLink !== $order->trackingLink)) {
+                return response()->json(['message' => 'Shipping information is locked and cannot be edited after order is in transit or delivered.'], 400);
+            }
+            if (($normalizedCurrent === 'completed' || $normalizedCurrent === 'cancelled') && $normalizedTarget !== $normalizedCurrent) {
+                return response()->json(['message' => "Order is already {$order->status} and cannot be modified."], 400);
+            }
+        }
+
+        // Status mapping to canonical names
+        $statusKeyMap = [
+            'pending' => 'Pending',
+            'to ship' => 'To Ship',
+            'to_ship' => 'To Ship',
+            'ready to ship' => 'To Ship',
+            'ready_to_ship' => 'To Ship',
+            'shipped' => 'Shipped',
+            'to receive' => 'Shipped',
+            'in transit' => 'In Transit',
+            'in_transit' => 'In Transit',
+            'out for delivery' => 'In Transit',
+            'out_for_delivery' => 'In Transit',
+            'delivered' => 'Delivered',
+            'received by buyer' => 'Completed',
+            'completed' => 'Completed',
+            'cancelled' => 'Cancelled',
+        ];
+
+        $canonicalTarget = $statusKeyMap[$normalizedTarget] ?? $targetStatus;
+        $canonicalCurrent = $statusKeyMap[$normalizedCurrent] ?? $currentStatus;
+
+        // Transition rank checks (blocks backward status regressions)
+        $statusRank = [
+            'Pending' => 0,
+            'To Ship' => 1,
+            'Shipped' => 2,
+            'In Transit' => 3,
+            'Delivered' => 4,
+            'Completed' => 5,
+            'Cancelled' => -1,
+        ];
+
+        $currRank = $statusRank[$canonicalCurrent] ?? 0;
+        $targetRank = $statusRank[$canonicalTarget] ?? 0;
+
+        if ($targetRank >= 0 && $currRank >= 0 && $targetRank < $currRank) {
+            return response()->json(['message' => "Invalid status transition from {$canonicalCurrent} to {$canonicalTarget}."], 400);
+        }
+
+        // Sellers cannot manually set Completed (Only customer delivery confirmation marks Completed)
+        if ($canonicalTarget === 'Completed' && strtolower($user->role) === 'seller') {
+            return response()->json(['message' => 'Sellers cannot manually mark orders as Completed. Order completion is triggered when the customer confirms delivery.'], 403);
+        }
+
+        // Packing proof handling when marking as Shipped
+        if ($request->hasFile('packingPhoto')) {
+            $file = $request->file('packingPhoto');
+            $destDir = public_path('uploads/packing-proofs');
+            if (!file_exists($destDir)) {
+                @mkdir($destDir, 0777, true);
+            }
+            $filename = time() . '_' . uniqid() . '.' . $file->getClientOriginalExtension();
+            $file->move($destDir, $filename);
+            $order->packingProof = 'uploads/packing-proofs/' . $filename;
+        }
+
+        // Shipping info: courier and tracking assignment (must be manually entered by seller)
+        $shippingUpdated = false;
+        $courier = trim($request->courierName ?? $order->courierName ?? 'J&T Express');
+        $trackingNum = trim($request->trackingNumber ?? $order->trackingNumber ?? '');
+        $trackingLink = trim($request->trackingLink ?? $order->trackingLink ?? '');
+
+        if (!$trackingLink && $courier === 'J&T Express') {
+            $trackingLink = 'https://www.jtexpress.ph/track';
+        }
+
+        if ($courier && $order->courierName !== $courier) {
+            $order->courierName = $courier;
+            $shippingUpdated = true;
+        }
+        if ($trackingNum !== '' && $order->trackingNumber !== $trackingNum) {
+            $order->trackingNumber = $trackingNum;
+            $shippingUpdated = true;
+        }
+        if ($trackingLink && $order->trackingLink !== $trackingLink) {
+            $order->trackingLink = $trackingLink;
+            $shippingUpdated = true;
+        }
+
+        // Strictly require manual tracking number before moving to In Transit
+        if (in_array($canonicalTarget, ['In Transit'], true) && empty($order->trackingNumber)) {
+            return response()->json(['message' => 'Please enter the official courier tracking number before moving to In Transit.'], 422);
+        }
+
+        $order->status = $canonicalTarget;
+        if ($canonicalTarget === 'To Ship') {
+            $order->paymentStatus = 'Verified';
+            $order->paymentRejectionReason = null;
+
+            // Seller verification authority: officially marks transaction attempt as VERIFIED
+            try {
+                $tx = $order->latestPaymentTransaction;
+                if ($tx) {
+                    $tx->update([
+                        'status' => 'VERIFIED',
+                        'verified_at' => now(),
+                        'notes' => 'Payment verified and accepted by seller.',
+                    ]);
+                }
+            } catch (\Throwable $e) {
+                Log::warning("Could not mark PaymentTransaction as VERIFIED for order {$order->id}: " . $e->getMessage());
+            }
+        }
+        $order->save();
+
+        // Synchronize mutable fulfillment state on OrderShipping snapshot
+        if ($order->shipping) {
+            $shippingAttrs = ['shipping_status' => $canonicalTarget];
+            if ($order->trackingNumber) {
+                $shippingAttrs['tracking_number'] = $order->trackingNumber;
+            }
+            if (!empty($order->courierName)) {
+                $shippingAttrs['fulfillment_provider_name'] = $order->courierName;
+                $matchedProvider = ShippingProvider::where('name', $order->courierName)
+                    ->orWhere('code', strtolower(str_replace([' ', '&'], ['_', 'and'], $order->courierName)))
+                    ->first();
+                if ($matchedProvider) {
+                    $shippingAttrs['fulfillment_provider_id'] = $matchedProvider->id;
+                }
+            }
+            $order->shipping->update($shippingAttrs);
+        }
+
+        if ($canonicalCurrent !== $canonicalTarget || $shippingUpdated) {
+            OrderStatusHistory::create([
+                'orderId' => $order->id,
+                'previousStatus' => $canonicalCurrent,
+                'newStatus' => $canonicalTarget,
+                'updatedBy' => $user->id,
+                'userRole' => $user->role,
+                'notes' => $request->notes ?? ($canonicalTarget === 'To Ship' ? "Payment verified and order accepted for preparation." : ($canonicalCurrent !== $canonicalTarget ? "Status updated to {$canonicalTarget}." : "Shipping information updated.")),
+            ]);
+        }
+
+        $statusMsgMap = [
+            'To Ship' => 'Your order is being processed and prepared for shipping.',
+            'Shipped' => "Your order has been shipped via {$order->courierName} (Tracking: {$order->trackingNumber}).",
+            'In Transit' => 'Your order is in transit with the courier.',
+            'Out for Delivery' => 'Your order is out for delivery today!',
+            'Delivered' => 'Your order has been delivered. Please inspect your item and rate your purchase.',
+            'Completed' => 'Your order has been marked as completed.',
+        ];
+
+        if ($canonicalCurrent === $canonicalTarget && $shippingUpdated) {
+            $notifTitle = "Shipping Info Updated";
+            $statusMsg = "Your order shipping details have been updated: {$order->courierName} (Tracking: {$order->trackingNumber}).";
+        } else {
+            $notifTitle = "Order {$canonicalTarget}";
+            $statusMsg = $statusMsgMap[$canonicalTarget] ?? "Your order status is now {$canonicalTarget}.";
+        }
+
+        $this->sendNotification($order->customerId, $notifTitle, $statusMsg, 'order', '/orders', 'customer');
+
+        $customerUser = User::find($order->customerId);
+        if ($customerUser && $customerUser->email) {
+            $mailable = new \App\Mail\OrderStatusUpdatedMail($customerUser->name, $order->id, $canonicalTarget, $statusMsg);
+            \App\Services\EmailNotificationService::sendNotification($customerUser->email, $mailable, 'order_status_updated', $customerUser->id, 'Order', $order->id);
+        }
+
+        return response()->json($order->load(['customer', 'seller', 'items.product', 'statusHistories']));
+    }
+
+    /**
+     * Export Seller Report (CSV).
+     */
+    public function exportSellerReport(Request $request)
+    {
+        $sellerId = $request->user()->id;
+        $orders = Order::where('sellerId', $sellerId)
+            ->with(['customer', 'items.product'])
+            ->orderBy('createdAt', 'desc')
+            ->get();
+
+        $filename = "seller_report_" . time() . ".csv";
+        $handle = fopen('php://output', 'w');
+
+        header('Content-Type: text/csv');
+        header('Content-Disposition: attachment; filename="' . $filename . '"');
+
+        fputcsv($handle, ['Type', 'ID', 'Title', 'Details', 'Amount', 'Status', 'Date']);
+
+        foreach ($orders as $o) {
+            fputcsv($handle, [
+                'ORDER',
+                $o->id,
+                "Order from " . ($o->customer->name ?? 'Unknown'),
+                "Pay: {$o->paymentMethod} | Ref: {$o->paymentReference}",
+                number_format($o->totalAmount, 2),
+                $o->status,
+                $o->createdAt
+            ]);
+
+            foreach ($o->items as $item) {
+                fputcsv($handle, [
+                    'ITEM',
+                    '',
+                    "  > " . ($item->product_name ?? ($item->product->name ?? 'Archived Heritage Piece')),
+                    "Qty: {$item->quantity} @ " . number_format($item->price, 2),
+                    number_format($item->quantity * $item->price, 2),
+                    '',
+                    ''
+                ]);
+            }
+            fputcsv($handle, ['', '', '', '', '', '', '']); // Spacer
+        }
+
+        fclose($handle);
+        exit;
+    }
+
+    /**
+     * Confirm order received from the customer-facing Blade form (PATCH).
+     */
+    public function confirmReceived(string $id)
+    {
+        $order = Order::where('id', $id)->where('customerId', Auth::id())->firstOrFail();
+
+        $receivable = ['shipped', 'to receive', 'in transit', 'in_transit', 'out for delivery', 'out_for_delivery', 'delivered'];
+        if (!in_array(strtolower(trim($order->status)), $receivable, true)) {
+            return redirect()->back()->with('error', 'You cannot confirm this order at this stage.');
+        }
+
+        $prevStatus = $order->status;
+        $order->status = 'Completed';
+        $order->save();
+
+        if ($order->shipping) {
+            $order->shipping->update(['shipping_status' => 'Completed']);
+        }
+
+        OrderStatusHistory::create([
+            'orderId'        => $order->id,
+            'previousStatus' => $prevStatus,
+            'newStatus'      => 'Completed',
+            'updatedBy'      => Auth::id(),
+            'userRole'       => 'customer',
+            'notes'          => 'Order confirmed delivered & completed by customer.',
+        ]);
+
+        $this->sendNotification(
+            $order->sellerId,
+            'Order Completed',
+            "Customer has confirmed delivery for order #LB-OR-" . strtoupper(substr($order->id, -8)) . ". Status updated to Completed.",
+            'order', '/seller/orders', 'seller'
+        );
+
+        return redirect()->back()->with('success', 'Thank you! Delivery confirmed and order marked as Completed. You can now rate your purchase.');
+    }
+
+    /**
+     * Upload a packing proof photo for a Ready to Ship order.
+     * Accessible by the seller only.
+     */
+    public function uploadPackingProof(Request $request, string $id)
+    {
+        $user = Auth::user();
+
+        if (!$user || !in_array($user->role, ['seller', 'admin'])) {
+            return response()->json(['message' => 'Unauthorized.'], 403);
+        }
+
+        $order = Order::find($id);
+
+        if (!$order) {
+            return response()->json(['message' => 'Order not found.'], 404);
+        }
+
+        if ($user->role === 'seller' && $order->sellerId !== $user->id) {
+            return response()->json(['message' => 'You do not own this order.'], 403);
+        }
+
+        $request->validate([
+            'packingPhoto' => ['required', 'file', 'image', 'max:8192', 'mimes:jpg,jpeg,png,webp,heic'],
+        ]);
+
+        $destDir = public_path('uploads/packing-proofs');
+        if (!file_exists($destDir)) {
+            @mkdir($destDir, 0777, true);
+        }
+
+        $file = $request->file('packingPhoto');
+        $filename = time() . '_' . uniqid() . '.' . $file->getClientOriginalExtension();
+        $file->move($destDir, $filename);
+
+        $path = 'uploads/packing-proofs/' . $filename;
+        $order->packingProof = $path;
+        $order->save();
+
+        return response()->json([
+            'message' => 'Packing proof uploaded successfully.',
+            'packingProof' => $path,
+            'packingProofUrl' => $order->packing_proof_url ?? asset($path),
+        ]);
+    }
+
+    /**
+     * Reject order payment (Seller or Admin only).
+     */
+    public function rejectPayment(Request $request, string $id)
+    {
+        $order = Order::with('items.product')->find($id);
+        if (!$order) return response()->json(['message' => 'Order not found'], 404);
+
+        $user = $request->user();
+        if ($user->role === 'seller' && $order->sellerId !== $user->id && $user->role !== 'admin') {
+            return response()->json(['message' => 'Unauthorized'], 403);
+        }
+
+        $validator = Validator::make($request->all(), [
+            'reason' => 'required|string|max:500',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json(['message' => 'A clear rejection reason is required.', 'errors' => $validator->errors()], 422);
+        }
+
+        $reason = trim($request->reason);
+        $prevStatus = $order->status;
+
+        DB::beginTransaction();
+        try {
+            // Restore inventory stock since rejection cancels the order
+            if ($prevStatus !== 'Cancelled') {
+                foreach ($order->items as $item) {
+                    if ($item->product) {
+                        $item->product->increment('stock', $item->quantity);
+                        
+                        // Restore size stock if available
+                        if (!empty($item->product->size_stocks) && !empty($item->size)) {
+                            $sizeStocks = $item->product->size_stocks;
+                            if (isset($sizeStocks[$item->size])) {
+                                $sizeStocks[$item->size] = (int)$sizeStocks[$item->size] + (int)$item->quantity;
+                                $item->product->size_stocks = $sizeStocks;
+                                $item->product->save();
+                            }
+                        }
+                    }
+                }
+            }
+
+            $order->status = 'Cancelled';
+            $order->paymentStatus = 'Payment Rejected';
+            $order->paymentRejectionReason = $reason;
+            $order->cancellationReason = "Payment rejected: {$reason}";
+            $order->save();
+
+            if ($order->shipping) {
+                $order->shipping->update(['shipping_status' => 'Cancelled']);
+            }
+
+            // Release active reference claim by transitioning PaymentTransaction to REJECTED
+            try {
+                $tx = $order->latestPaymentTransaction;
+                if ($tx) {
+                    $tx->update([
+                        'status' => 'REJECTED',
+                        'active_reference' => null,
+                        'notes' => "Rejected by seller. Reason: {$reason}",
+                    ]);
+                }
+            } catch (\Throwable $e) {
+                Log::warning("Could not update PaymentTransaction to REJECTED for order {$order->id}: " . $e->getMessage());
+            }
+
+            OrderStatusHistory::create([
+                'orderId' => $order->id,
+                'previousStatus' => $prevStatus,
+                'newStatus' => 'Cancelled',
+                'updatedBy' => $user->id,
+                'userRole' => $user->role,
+                'notes' => "Order cancelled due to rejected payment. Reason: {$reason}",
+            ]);
+
+            $this->sendNotification(
+                $order->customerId,
+                'Order Cancelled (Payment Rejected)',
+                "Your order #" . substr($order->id, 0, 8) . " was cancelled because the payment proof was rejected: {$reason}. Product stock has been returned to inventory.",
+                'order',
+                '/orders/' . $order->id,
+                'customer'
+            );
+
+            $customerUser = User::find($order->customerId);
+            if ($customerUser && $customerUser->email) {
+                $mail = new \App\Mail\OrderStatusUpdatedMail(
+                    $customerUser->name,
+                    $order->id,
+                    'Order Cancelled',
+                    "Your order #" . substr($order->id, 0, 8) . " was cancelled because your payment proof was rejected by the artisan. Reason: {$reason}."
+                );
+                \App\Services\EmailNotificationService::sendNotification($customerUser->email, $mail, 'order_status_updated', $customerUser->id, 'Order', $order->id);
+            }
+
+            DB::commit();
+
+            return response()->json([
+                'message' => 'Payment rejected. Order has been cancelled and stock restored.',
+                'order' => $order->load(['seller', 'items.product', 'statusHistories'])
+            ]);
+        } catch (\Exception $e) {
+            DB::rollBack();
+            return response()->json(['message' => 'Failed to reject and cancel order: ' . $e->getMessage()], 500);
+        }
+    }
+
+    /**
+     * Customer resubmit payment proof for a rejected order payment.
+     */
+    public function resubmitPayment(Request $request, string $id)
+    {
+        $order = Order::find($id);
+        if (!$order) return response()->json(['message' => 'Order not found'], 404);
+
+        $user = $request->user();
+        if ($order->customerId !== $user->id) {
+            return response()->json(['message' => 'Unauthorized'], 403);
+        }
+
+        $isGcash = strcasecmp($order->paymentMethod, 'GCash') === 0;
+        $isMaya  = strcasecmp($order->paymentMethod, 'Maya') === 0;
+
+        $request->validate([
+            'paymentReference'  => 'nullable|string',
+            'paymentScreenshot' => 'required|image|max:10240',
+        ]);
+
+        $screening = null;
+        $path = null;
+        if ($request->hasFile('paymentScreenshot')) {
+            $tempPath = $request->file('paymentScreenshot')->getRealPath();
+            $origName = $request->file('paymentScreenshot')->getClientOriginalName();
+            $screening = \App\Services\AiService::verifyReceipt(
+                $tempPath,
+                (string) $request->input('paymentReference', ''),
+                $order->paymentMethod,
+                (float) $order->totalAmount,
+                $origName,
+                $order->id
+            );
+
+            if (($screening['status'] ?? '') === 'REJECT' || !($screening['is_receipt'] ?? true)) {
+                return response()->json([
+                    'message' => $screening['message'] ?? 'The uploaded file does not appear to be a valid payment receipt screenshot.'
+                ], 422);
+            }
+
+            $path = $request->file('paymentScreenshot')->store('payments', 'public');
+            $order->paymentProof = $path;
+        }
+
+        $detectedRef = !empty($screening['detected_ref']) ? preg_replace('/\D/', '', (string)$screening['detected_ref']) : null;
+        $rawRef = $detectedRef ?: preg_replace('/\D/', '', (string) $request->input('paymentReference', ''));
+
+        if (empty($rawRef)) {
+            return response()->json([
+                'message' => 'Could not detect a valid transaction reference number from the uploaded receipt. Please attach a clear payment confirmation screenshot.'
+            ], 422);
+        }
+
+        if (preg_match('/^(\d)\1+$/', $rawRef)) {
+            return response()->json(['message' => 'Invalid payment reference number detected. Repeated digit sequences are not allowed.'], 422);
+        }
+        if ($isGcash && strlen($rawRef) !== 13) {
+            return response()->json(['message' => 'GCash reference number must be exactly 13 digits.'], 422);
+        } elseif ($isMaya && strlen($rawRef) !== 12) {
+            return response()->json(['message' => 'Maya reference number must be exactly 12 digits.'], 422);
+        }
+
+        // Duplicate check: cannot use a reference that is active or verified in another transaction
+        $isDuplicate = PaymentTransaction::where('active_reference', $rawRef)
+            ->where('order_id', '!=', $order->id)
+            ->exists();
+        if ($isDuplicate) {
+            return response()->json([
+                'message' => 'This payment reference number is already tied to an active or verified order. Please provide a new and unique payment reference.'
+            ], 422);
+        }
+
+        $order->paymentReference = $rawRef;
+        $order->paymentStatus = 'Payment Submitted';
+        $order->paymentRejectionReason = null;
+        $order->save();
+
+        // Multi-attempt audit trail: Create a new PaymentTransaction attempt for this resubmission
+        try {
+            $detectedAmt = isset($screening['detected_amount']) && is_numeric($screening['detected_amount'])
+                ? (float) $screening['detected_amount']
+                : null;
+            $tier = in_array(($screening['status'] ?? ''), ['PASS', 'REVIEW', 'REJECT'])
+                ? $screening['status']
+                : 'REVIEW';
+
+            PaymentTransaction::create([
+                'order_id' => $order->id,
+                'customer_id' => $user->id,
+                'seller_id' => $order->sellerId,
+                'reference_number' => $rawRef,
+                'active_reference' => $rawRef,
+                'wallet_type' => $order->paymentMethod,
+                'expected_amount' => (float) $order->totalAmount,
+                'detected_amount' => $detectedAmt,
+                'amount_confidence' => $screening['amount_confidence'] ?? null,
+                'reference_confidence' => $screening['reference_confidence'] ?? null,
+                'confidence' => $screening['confidence'] ?? null,
+                'status' => 'UNVERIFIED',
+                'verification_tier' => $tier,
+                'receipt_path' => $path,
+                'notes' => $screening['message'] ?? 'Customer payment proof resubmission',
+            ]);
+        } catch (\Throwable $e) {
+            Log::warning("Could not record resubmitted PaymentTransaction attempt for order {$order->id}: " . $e->getMessage());
+        }
+
+        OrderStatusHistory::create([
+            'orderId' => $order->id,
+            'previousStatus' => $order->status,
+            'newStatus' => $order->status,
+            'updatedBy' => $user->id,
+            'userRole' => 'customer',
+            'notes' => 'Customer resubmitted payment proof with reference: ' . $order->paymentReference,
+        ]);
+
+        $this->sendNotification(
+            $order->sellerId,
+            'Payment Proof Resubmitted',
+            "Customer resubmitted payment for Order #" . substr($order->id, 0, 8) . ". Please verify in your wallet.",
+            'order',
+            '/seller/orders',
+            'seller'
+        );
+
+        return response()->json([
+            'message' => 'Payment proof resubmitted successfully. Awaiting artisan verification.',
+            'order' => $order->load(['seller', 'items.product', 'statusHistories', 'paymentTransactions'])
+        ]);
+    }
+
+    /**
+     * Cancel an order (Customer or Seller/Admin) with stock restoration.
+     */
+    public function cancelOrder(Request $request, string $id)
+    {
+        $order = Order::with('items.product')->find($id);
+        if (!$order) {
+            return $request->expectsJson() 
+                ? response()->json(['message' => 'Order not found.'], 404)
+                : redirect()->back()->with('error', 'Order not found.');
+        }
+
+        $user = $request->user();
+        if (!$user) {
+            $user = Auth::user();
+        }
+
+        if (!$user) {
+            return $request->expectsJson() 
+                ? response()->json(['message' => 'Unauthenticated.'], 401)
+                : redirect()->route('login');
+        }
+
+        $isCustomer = ($user->id === $order->customerId);
+        $isSeller = ($user->id === $order->sellerId || $user->role === 'admin');
+
+        if (!$isCustomer && !$isSeller) {
+            return $request->expectsJson()
+                ? response()->json(['message' => 'Unauthorized.'], 403)
+                : redirect()->back()->with('error', 'Unauthorized to cancel this order.');
+        }
+
+        $currentStatus = strtolower(trim($order->status));
+
+        // Order already cancelled or completed
+        if ($currentStatus === 'cancelled') {
+            return $request->expectsJson()
+                ? response()->json(['message' => 'Order is already cancelled.'], 400)
+                : redirect()->back()->with('info', 'Order is already cancelled.');
+        }
+        if (in_array($currentStatus, ['cancellation pending', 'cancellation requested'], true)) {
+            return $request->expectsJson()
+                ? response()->json(['message' => 'Your cancellation request is already pending artisan approval.'], 400)
+                : redirect()->back()->with('info', 'Your cancellation request is already pending artisan approval.');
+        }
+        if ($currentStatus === 'completed' || $currentStatus === 'delivered') {
+            return $request->expectsJson()
+                ? response()->json(['message' => 'Delivered or completed orders cannot be cancelled.'], 400)
+                : redirect()->back()->with('error', 'Delivered or completed orders cannot be cancelled.');
+        }
+
+        // Customer constraint: only while status is Pending.
+        // Sets status to 'Cancellation Pending' awaiting artisan approval. Stock remains reserved.
+        if ($isCustomer && !$isSeller) {
+            if ($currentStatus !== 'pending') {
+                return $request->expectsJson()
+                    ? response()->json(['message' => 'Orders that have already been accepted or prepared cannot be cancelled directly. Please message the artisan.'], 400)
+                    : redirect()->back()->with('error', 'Orders in progress cannot be cancelled directly. Please contact the artisan.');
+            }
+
+            $reason = trim($request->input('cancellationReason') ?? $request->input('reason') ?? 'Need to change order details');
+
+            DB::beginTransaction();
+            try {
+                $prevStatus = $order->status;
+                $order->status = 'Cancellation Pending';
+                $order->cancellationReason = $reason;
+                $order->save();
+
+                OrderStatusHistory::create([
+                    'orderId' => $order->id,
+                    'previousStatus' => $prevStatus,
+                    'newStatus' => 'Cancellation Pending',
+                    'updatedBy' => $user->id,
+                    'userRole' => 'customer',
+                    'notes' => "Cancellation requested by customer. Reason: {$reason}",
+                ]);
+
+                // Notify artisan of cancellation request
+                $this->sendNotification(
+                    $order->sellerId,
+                    'Cancellation Request Received',
+                    "Buyer requested cancellation for order #" . substr($order->id, 0, 8) . ". Reason: {$reason}. Please review and approve or decline.",
+                    'order',
+                    "/seller/orders?order_id={$order->id}",
+                    'seller'
+                );
+
+                $sellerUser = User::find($order->sellerId);
+                if ($sellerUser && $sellerUser->email) {
+                    $mail = new \App\Mail\OrderStatusUpdatedMail(
+                        $sellerUser->name,
+                        $order->id,
+                        'Cancellation Requested',
+                        "Buyer requested cancellation for order #{$order->id}. Reason: {$reason}. Please review this request in your artisan dashboard."
+                    );
+                    \App\Services\EmailNotificationService::sendNotification($sellerUser->email, $mail, 'order_cancellation_requested', $sellerUser->id, 'Order', $order->id);
+                }
+
+                DB::commit();
+
+                if ($request->expectsJson() || $request->is('api/*') || $request->is('seller/api/*')) {
+                    return response()->json([
+                        'message' => 'Cancellation request submitted. Awaiting artisan approval.',
+                        'order' => $order->load(['seller', 'customer', 'items.product', 'statusHistories'])
+                    ]);
+                }
+
+                return redirect()->back()->with('success', 'Cancellation request submitted. Awaiting artisan approval.');
+
+            } catch (\Exception $e) {
+                DB::rollBack();
+                if ($request->expectsJson() || $request->is('api/*') || $request->is('seller/api/*')) {
+                    return response()->json(['message' => 'Failed to submit cancellation request: ' . $e->getMessage()], 500);
+                }
+                return redirect()->back()->with('error', 'Failed to submit cancellation request: ' . $e->getMessage());
+            }
+        }
+
+        // Seller / Admin constraint: only while status is Pending (before fulfillment starts)
+        if ($isSeller) {
+            if (!in_array($currentStatus, ['pending', 'cancellation pending', 'cancellation requested'], true)) {
+                return $request->expectsJson()
+                    ? response()->json(['message' => 'Orders that have already been accepted or shipped cannot be cancelled directly.'], 400)
+                    : redirect()->back()->with('error', 'Orders that have already been accepted or shipped cannot be cancelled directly.');
+            }
+        }
+
+        $reason = trim($request->input('cancellationReason') ?? $request->input('reason') ?? 'Cancelled by artisan');
+
+        DB::beginTransaction();
+        try {
+            // Restore inventory stock for each product & size
+            foreach ($order->items as $item) {
+                if ($item->product) {
+                    $item->product->increment('stock', $item->quantity);
+                    if (!empty($item->product->size_stocks) && !empty($item->size)) {
+                        $sizeStocks = $item->product->size_stocks;
+                        if (isset($sizeStocks[$item->size])) {
+                            $sizeStocks[$item->size] = (int)$sizeStocks[$item->size] + (int)$item->quantity;
+                            $item->product->size_stocks = $sizeStocks;
+                            $item->product->save();
+                        }
+                    }
+                }
+            }
+
+            $prevStatus = $order->status;
+            $order->status = 'Cancelled';
+            $order->cancellationReason = $reason;
+            $order->save();
+
+            if ($order->shipping) {
+                $order->shipping->update(['shipping_status' => 'Cancelled']);
+            }
+
+            // Release active reference claim for unverified transactions when order is cancelled
+            try {
+                $tx = $order->latestPaymentTransaction;
+                if ($tx && $tx->status === 'UNVERIFIED') {
+                    $tx->update([
+                        'status' => 'VOID',
+                        'active_reference' => null,
+                        'notes' => "Order cancelled: {$reason}",
+                    ]);
+                }
+            } catch (\Throwable $e) {
+                Log::warning("Could not release active reference for cancelled order {$order->id}: " . $e->getMessage());
+            }
+
+            OrderStatusHistory::create([
+                'orderId' => $order->id,
+                'previousStatus' => $prevStatus,
+                'newStatus' => 'Cancelled',
+                'updatedBy' => $user->id,
+                'userRole' => 'seller',
+                'notes' => "Order cancelled by artisan. Reason: {$reason}",
+            ]);
+
+            $this->sendNotification(
+                $order->customerId,
+                'Order Cancelled by Artisan',
+                "Your order #" . substr($order->id, 0, 8) . " was cancelled by the artisan. Reason: {$reason}.",
+                'order',
+                '/orders/' . $order->id,
+                'customer'
+            );
+
+            $customerUser = User::find($order->customerId);
+            if ($customerUser && $customerUser->email) {
+                $mail = new \App\Mail\OrderStatusUpdatedMail(
+                    $customerUser->name,
+                    $order->id,
+                    'Cancelled',
+                    "Your order has been cancelled by the artisan. Reason: {$reason}."
+                );
+                \App\Services\EmailNotificationService::sendNotification($customerUser->email, $mail, 'order_cancelled', $customerUser->id, 'Order', $order->id);
+            }
+
+            DB::commit();
+
+            if ($request->expectsJson() || $request->is('api/*') || $request->is('seller/api/*')) {
+                return response()->json([
+                    'message' => 'Order has been successfully cancelled and stock restored.',
+                    'order' => $order->load(['seller', 'customer', 'items.product', 'statusHistories'])
+                ]);
+            }
+
+            return redirect()->back()->with('success', 'Order has been successfully cancelled.');
+
+        } catch (\Exception $e) {
+            DB::rollBack();
+            if ($request->expectsJson() || $request->is('api/*') || $request->is('seller/api/*')) {
+                return response()->json(['message' => 'Failed to cancel order: ' . $e->getMessage()], 500);
+            }
+            return redirect()->back()->with('error', 'Failed to cancel order: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Seller or Admin approves a customer's cancellation request.
+     * Restores inventory stock and transitions status to 'Cancelled'.
+     */
+    public function approveCancellation(Request $request, string $id)
+    {
+        $order = Order::with('items.product')->find($id);
+        if (!$order) {
+            return $request->expectsJson()
+                ? response()->json(['message' => 'Order not found.'], 404)
+                : redirect()->back()->with('error', 'Order not found.');
+        }
+
+        $user = $request->user() ?: Auth::user();
+        if (!$user) {
+            return $request->expectsJson()
+                ? response()->json(['message' => 'Unauthenticated.'], 401)
+                : redirect()->route('login');
+        }
+
+        $isSeller = ($user->id === $order->sellerId || $user->role === 'admin');
+        if (!$isSeller) {
+            return $request->expectsJson()
+                ? response()->json(['message' => 'Unauthorized.'], 403)
+                : redirect()->back()->with('error', 'Unauthorized.');
+        }
+
+        $statusLower = strtolower(trim($order->status));
+        if (!in_array($statusLower, ['cancellation pending', 'cancellation requested'], true)) {
+            return $request->expectsJson()
+                ? response()->json(['message' => 'This order does not have an active cancellation request.'], 400)
+                : redirect()->back()->with('error', 'This order does not have an active cancellation request.');
+        }
+
+        DB::beginTransaction();
+        try {
+            // Restore inventory stock
+            foreach ($order->items as $item) {
+                if ($item->product) {
+                    $item->product->increment('stock', $item->quantity);
+                    if (!empty($item->product->size_stocks) && !empty($item->size)) {
+                        $sizeStocks = $item->product->size_stocks;
+                        if (isset($sizeStocks[$item->size])) {
+                            $sizeStocks[$item->size] = (int)$sizeStocks[$item->size] + (int)$item->quantity;
+                            $item->product->size_stocks = $sizeStocks;
+                            $item->product->save();
+                        }
+                    }
+                }
+            }
+
+            $prevStatus = $order->status;
+            $order->status = 'Cancelled';
+            $order->save();
+
+            // Release active reference claim for unverified transactions upon cancellation approval
+            try {
+                $tx = $order->latestPaymentTransaction;
+                if ($tx && $tx->status === 'UNVERIFIED') {
+                    $tx->update([
+                        'status' => 'VOID',
+                        'active_reference' => null,
+                        'notes' => 'Order cancellation approved by artisan.',
+                    ]);
+                }
+            } catch (\Throwable $e) {
+                Log::warning("Could not release active reference for approved cancellation of order {$order->id}: " . $e->getMessage());
+            }
+
+            OrderStatusHistory::create([
+                'orderId' => $order->id,
+                'previousStatus' => $prevStatus,
+                'newStatus' => 'Cancelled',
+                'updatedBy' => $user->id,
+                'userRole' => 'seller',
+                'notes' => 'Cancellation request approved by artisan. Product stock restored to inventory.',
+            ]);
+
+            // Notify customer
+            $this->sendNotification(
+                $order->customerId,
+                'Cancellation Approved',
+                "Your cancellation request for order #" . substr($order->id, 0, 8) . " has been approved by the artisan. The order has been cancelled and stock replenished.",
+                'order',
+                '/orders/' . $order->id,
+                'customer'
+            );
+
+            $customerUser = User::find($order->customerId);
+            if ($customerUser && $customerUser->email) {
+                $mail = new \App\Mail\OrderStatusUpdatedMail(
+                    $customerUser->name,
+                    $order->id,
+                    'Cancellation Approved',
+                    "Your cancellation request for order #{$order->id} has been approved by the artisan. The order is now cancelled."
+                );
+                \App\Services\EmailNotificationService::sendNotification($customerUser->email, $mail, 'order_cancellation_approved', $customerUser->id, 'Order', $order->id);
+            }
+
+            DB::commit();
+
+            if ($request->expectsJson() || $request->is('api/*') || $request->is('seller/api/*')) {
+                return response()->json([
+                    'message' => 'Cancellation approved. Order is cancelled and stock has been restored.',
+                    'order' => $order->load(['seller', 'customer', 'items.product', 'statusHistories'])
+                ]);
+            }
+
+            return redirect()->back()->with('success', 'Cancellation approved. Order is cancelled and stock has been restored.');
+
+        } catch (\Exception $e) {
+            DB::rollBack();
+            if ($request->expectsJson() || $request->is('api/*') || $request->is('seller/api/*')) {
+                return response()->json(['message' => 'Failed to approve cancellation: ' . $e->getMessage()], 500);
+            }
+            return redirect()->back()->with('error', 'Failed to approve cancellation: ' . $e->getMessage());
+        }
+    }
+
+    /**
+     * Seller or Admin declines a customer's cancellation request.
+     * Order reverts to 'Pending' (stock remains reserved).
+     */
+    public function rejectCancellation(Request $request, string $id)
+    {
+        $order = Order::with('items.product')->find($id);
+        if (!$order) {
+            return $request->expectsJson()
+                ? response()->json(['message' => 'Order not found.'], 404)
+                : redirect()->back()->with('error', 'Order not found.');
+        }
+
+        $user = $request->user() ?: Auth::user();
+        if (!$user) {
+            return $request->expectsJson()
+                ? response()->json(['message' => 'Unauthenticated.'], 401)
+                : redirect()->route('login');
+        }
+
+        $isSeller = ($user->id === $order->sellerId || $user->role === 'admin');
+        if (!$isSeller) {
+            return $request->expectsJson()
+                ? response()->json(['message' => 'Unauthorized.'], 403)
+                : redirect()->back()->with('error', 'Unauthorized.');
+        }
+
+        $statusLower = strtolower(trim($order->status));
+        if (!in_array($statusLower, ['cancellation pending', 'cancellation requested'], true)) {
+            return $request->expectsJson()
+                ? response()->json(['message' => 'This order does not have an active cancellation request.'], 400)
+                : redirect()->back()->with('error', 'This order does not have an active cancellation request.');
+        }
+
+        $reason = trim($request->input('reason') ?? $request->input('declineReason') ?? 'Order is already being prepared or crafted.');
+
+        DB::beginTransaction();
+        try {
+            $prevStatus = $order->status;
+            $order->status = 'Pending';
+            $order->save();
+
+            OrderStatusHistory::create([
+                'orderId' => $order->id,
+                'previousStatus' => $prevStatus,
+                'newStatus' => 'Pending',
+                'updatedBy' => $user->id,
+                'userRole' => 'seller',
+                'notes' => "Cancellation request declined by artisan. Reason: {$reason}",
+            ]);
+
+            // Notify customer
+            $this->sendNotification(
+                $order->customerId,
+                'Cancellation Request Declined',
+                "Your cancellation request for order #" . substr($order->id, 0, 8) . " was declined by the artisan. Reason: {$reason}. Order will proceed.",
+                'order',
+                '/orders/' . $order->id,
+                'customer'
+            );
+
+            $customerUser = User::find($order->customerId);
+            if ($customerUser && $customerUser->email) {
+                $mail = new \App\Mail\OrderStatusUpdatedMail(
+                    $customerUser->name,
+                    $order->id,
+                    'Cancellation Declined',
+                    "Your cancellation request for order #{$order->id} was declined by the artisan. Reason: {$reason}. Your order will proceed as scheduled."
+                );
+                \App\Services\EmailNotificationService::sendNotification($customerUser->email, $mail, 'order_cancellation_declined', $customerUser->id, 'Order', $order->id);
+            }
+
+            DB::commit();
+
+            if ($request->expectsJson() || $request->is('api/*') || $request->is('seller/api/*')) {
+                return response()->json([
+                    'message' => 'Cancellation request declined. Order returned to Pending status.',
+                    'order' => $order->load(['seller', 'customer', 'items.product', 'statusHistories'])
+                ]);
+            }
+
+            return redirect()->back()->with('success', 'Cancellation request declined. Order returned to Pending status.');
+
+        } catch (\Exception $e) {
+            DB::rollBack();
+            if ($request->expectsJson() || $request->is('api/*') || $request->is('seller/api/*')) {
+                return response()->json(['message' => 'Failed to decline cancellation: ' . $e->getMessage()], 500);
+            }
+            return redirect()->back()->with('error', 'Failed to decline cancellation: ' . $e->getMessage());
+        }
+    }
+}
